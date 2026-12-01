@@ -1,16 +1,37 @@
-// Pruebas funcionales de HU-04: Ubicación y horarios de sucursales (Vitest)
+// Pruebas funcionales de catálogo: HU-04 (sucursales) y HU-05 (catálogo por sucursal) (Vitest)
 // npx vitest run tests/catalog.test.ts
 import type { AddressInfo } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { findMock } = vi.hoisted(() => ({ findMock: vi.fn() }));
+const { findMock, findOneMock, productoFindMock, existenciaFindMock } = vi.hoisted(() => ({
+  findMock: vi.fn(),
+  findOneMock: vi.fn(),
+  productoFindMock: vi.fn(),
+  existenciaFindMock: vi.fn(),
+}));
 
 vi.mock('../src/models/Sucursal.model.js', () => ({
-  Sucursal: { find: findMock },
+  Sucursal: { find: findMock, findOne: findOneMock },
+}));
+
+vi.mock('../src/models/Producto.model.js', () => ({
+  Producto: { find: productoFindMock },
+}));
+
+vi.mock('../src/models/Existencia.model.js', () => ({
+  Existencia: { find: existenciaFindMock },
 }));
 
 import app from '../src/app.js';
-import { isBranchOpen, listBranches, parseHorario } from '../src/services/catalog.service.js';
+import { AppError } from '../src/middlewares/error.middleware.js';
+import {
+  calcularEstadoStock,
+  isBranchOpen,
+  listBranches,
+  listProductsByBranch,
+  parseHorario,
+} from '../src/services/catalog.service.js';
+import { CondicionVenta, EstadoProducto } from '../src/types/enums.js';
 
 const HORARIO_CENTRO =
   'Lunes a Sábado 7:00 a. m. - 9:00 p. m. | Domingos y festivos 8:00 a. m. - 6:00 p. m.';
@@ -42,7 +63,32 @@ const enElSalvador = (fechaHora: string) => new Date(`${fechaHora}:00-06:00`);
 
 beforeEach(() => {
   findMock.mockReset();
+  findOneMock.mockReset();
+  productoFindMock.mockReset();
+  existenciaFindMock.mockReset();
 });
+
+/** Simula una consulta encadenable de Mongoose (.select().sort().lean()) que resuelve con el resultado dado. */
+const consulta = (resultado: unknown) => ({
+  select: vi.fn().mockReturnThis(),
+  sort: vi.fn().mockReturnThis(),
+  lean: vi.fn().mockResolvedValue(resultado),
+});
+
+/** Hace una petición GET a la API levantada en un puerto libre, sin token de sesión. */
+const pedir = async (ruta: string) => {
+  const server = app.listen(0);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const respuesta = await fetch(`http://127.0.0.1:${port}${ruta}`);
+    return {
+      status: respuesta.status,
+      cuerpo: (await respuesta.json()) as Record<string, unknown>,
+    };
+  } finally {
+    server.close();
+  }
+};
 
 describe('HU-04 · Criterio 1: lista sucursales activas con nombre, dirección, municipio, teléfono y horario', () => {
   it('consulta solo las sucursales activas, ordenadas por nombre', async () => {
@@ -130,5 +176,214 @@ describe('HU-04 · Criterio 4: la consulta no requiere iniciar sesión', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// HU-05: Catálogo por sucursal
+// ---------------------------------------------------------------------------
+
+const ID_CENTRO = '6b0e7441d09e1708b7e8d151';
+const ID_CATEGORIA = '6b0e7441d09e1708b7e8d200';
+
+const producto = (id: string, nombre: string) => ({
+  _id: id,
+  nombre,
+  presentacion: 'Caja x 10',
+  precio: 2.5,
+  condicionVenta: CondicionVenta.VENTA_LIBRE,
+  categoriaId: ID_CATEGORIA,
+  imagenes: [`/img/${id}.png`],
+});
+
+const productosPublicados = [
+  producto('6b0e7441d09e1708b7e8d301', 'Acetaminofén'),
+  producto('6b0e7441d09e1708b7e8d302', 'Ibuprofeno'),
+  producto('6b0e7441d09e1708b7e8d303', 'Jarabe Pediátrico'),
+  producto('6b0e7441d09e1708b7e8d304', 'Vitamina C'),
+];
+
+const existenciasCentro = [
+  { productoId: '6b0e7441d09e1708b7e8d301', cantidad: 45, reservada: 0, umbralMinimo: 10 },
+  { productoId: '6b0e7441d09e1708b7e8d302', cantidad: 8, reservada: 0, umbralMinimo: 10 },
+  { productoId: '6b0e7441d09e1708b7e8d303', cantidad: 0, reservada: 0, umbralMinimo: 5 },
+  // Vitamina C no tiene existencia registrada en esta sucursal.
+];
+
+/** Prepara las respuestas de Sucursal, Producto y Existencia para una consulta del catálogo. */
+const mockCatalogo = (existencias: unknown[] = existenciasCentro) => {
+  const consultaSucursal = consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' });
+  const consultaProductos = consulta(productosPublicados);
+  const consultaExistencias = consulta(existencias);
+  findOneMock.mockReturnValueOnce(consultaSucursal);
+  productoFindMock.mockReturnValueOnce(consultaProductos);
+  existenciaFindMock.mockReturnValueOnce(consultaExistencias);
+  return { consultaSucursal, consultaProductos, consultaExistencias };
+};
+
+describe('HU-05 · RN-08: cálculo de disponible y estado de stock', () => {
+  it.each([
+    ['por encima del umbral', 45, 0, 10, 45, 'Disponible'],
+    ['por debajo del umbral', 8, 0, 10, 8, 'Pocas unidades'],
+    ['igual al umbral', 10, 0, 10, 10, 'Pocas unidades'],
+    ['sin unidades', 0, 0, 5, 0, 'Agotado'],
+    ['todo reservado', 12, 12, 5, 0, 'Agotado'],
+    ['con reservas, por encima del umbral', 20, 5, 10, 15, 'Disponible'],
+    ['con reservas, en el umbral', 20, 10, 10, 10, 'Pocas unidades'],
+    ['reservada mayor que cantidad (no da negativo)', 3, 5, 2, 0, 'Agotado'],
+  ])('%s → disponible %i, %s', (_caso, cantidad, reservada, umbral, disponible, estado) => {
+    expect(calcularEstadoStock(cantidad, reservada, umbral)).toEqual({
+      disponible,
+      estadoStock: estado,
+    });
+  });
+});
+
+describe('HU-05 · Criterio 1: se elige una sucursal para consultar el catálogo', () => {
+  it('consulta la sucursal activa indicada y solo productos publicados', async () => {
+    const { consultaProductos } = mockCatalogo();
+
+    const resultado = await listProductsByBranch(ID_CENTRO);
+
+    expect(findOneMock).toHaveBeenCalledWith({ _id: ID_CENTRO, activa: true });
+    expect(productoFindMock).toHaveBeenCalledWith({ estado: EstadoProducto.PUBLICADO });
+    expect(consultaProductos.sort).toHaveBeenCalledWith({ nombre: 1 });
+    expect(existenciaFindMock).toHaveBeenCalledWith({
+      sucursalId: ID_CENTRO,
+      productoId: { $in: productosPublicados.map((p) => p._id) },
+    });
+    expect(resultado.sucursal).toEqual({ id: ID_CENTRO, nombre: 'Sucursal Centro' });
+  });
+
+  it('responde «Sucursal no encontrada.» (404) si la sucursal no existe o está inactiva', async () => {
+    findOneMock.mockReturnValueOnce(consulta(null));
+
+    const error = await listProductsByBranch(ID_CENTRO).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(AppError);
+    expect(error).toMatchObject({ message: 'Sucursal no encontrada.', statusCode: 404 });
+    expect(productoFindMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('HU-05 · Criterio 2: cada producto muestra su estado en la sucursal', () => {
+  it('devuelve disponible y estado «Disponible», «Pocas unidades» o «Agotado»', async () => {
+    mockCatalogo();
+
+    const { productos } = await listProductsByBranch(ID_CENTRO);
+
+    expect(productos.map((p) => [p.nombre, p.disponible, p.estadoStock])).toEqual([
+      ['Acetaminofén', 45, 'Disponible'],
+      ['Ibuprofeno', 8, 'Pocas unidades'],
+      ['Jarabe Pediátrico', 0, 'Agotado'],
+      ['Vitamina C', 0, 'Agotado'],
+    ]);
+  });
+
+  it('un producto sin existencia registrada en la sucursal aparece como «Agotado»', async () => {
+    mockCatalogo();
+
+    const { productos } = await listProductsByBranch(ID_CENTRO);
+    const vitamina = productos.find((p) => p.nombre === 'Vitamina C');
+
+    expect(vitamina).toMatchObject({ disponible: 0, estadoStock: 'Agotado' });
+  });
+
+  it('devuelve los datos del producto sin exponer reservada ni umbral mínimo', async () => {
+    mockCatalogo();
+
+    const { productos } = await listProductsByBranch(ID_CENTRO);
+
+    expect(productos[0]).toEqual({
+      id: '6b0e7441d09e1708b7e8d301',
+      nombre: 'Acetaminofén',
+      presentacion: 'Caja x 10',
+      precio: 2.5,
+      condicionVenta: CondicionVenta.VENTA_LIBRE,
+      categoriaId: ID_CATEGORIA,
+      imagen: '/img/6b0e7441d09e1708b7e8d301.png',
+      disponible: 45,
+      estadoStock: 'Disponible',
+    });
+  });
+});
+
+describe('HU-05 · Criterio 3: el filtro «Solo disponibles» oculta los productos agotados', () => {
+  it('con onlyAvailable = true quita los agotados y conserva «Pocas unidades»', async () => {
+    mockCatalogo();
+
+    const { productos } = await listProductsByBranch(ID_CENTRO, true);
+
+    expect(productos.map((p) => p.nombre)).toEqual(['Acetaminofén', 'Ibuprofeno']);
+  });
+});
+
+describe('HU-05 · Criterio 4: la disponibilidad se calcula en cada consulta', () => {
+  it('un cambio en reservada o cantidad se refleja en la siguiente consulta', async () => {
+    mockCatalogo();
+    mockCatalogo([
+      { productoId: '6b0e7441d09e1708b7e8d301', cantidad: 45, reservada: 40, umbralMinimo: 10 },
+      { productoId: '6b0e7441d09e1708b7e8d302', cantidad: 8, reservada: 8, umbralMinimo: 10 },
+      { productoId: '6b0e7441d09e1708b7e8d303', cantidad: 20, reservada: 0, umbralMinimo: 5 },
+    ]);
+
+    const antes = await listProductsByBranch(ID_CENTRO);
+    const despues = await listProductsByBranch(ID_CENTRO);
+
+    expect(existenciaFindMock).toHaveBeenCalledTimes(2);
+    expect(antes.productos.slice(0, 3).map((p) => p.estadoStock)).toEqual([
+      'Disponible',
+      'Pocas unidades',
+      'Agotado',
+    ]);
+    expect(despues.productos.slice(0, 3).map((p) => p.estadoStock)).toEqual([
+      'Pocas unidades',
+      'Agotado',
+      'Disponible',
+    ]);
+  });
+});
+
+describe('HU-05 · Endpoint GET /api/catalog/products', () => {
+  it('responde 200 sin token de sesión con la sucursal y sus productos', async () => {
+    mockCatalogo();
+
+    const { status, cuerpo } = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}`);
+
+    expect(status).toBe(200);
+    expect(cuerpo.sucursal).toEqual({ id: ID_CENTRO, nombre: 'Sucursal Centro' });
+    expect(cuerpo.productos).toHaveLength(4);
+  });
+
+  it('aplica onlyAvailable=true desde la URL', async () => {
+    mockCatalogo();
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&onlyAvailable=true`,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.productos).toHaveLength(2);
+  });
+
+  it.each([
+    ['sin branchId', '/api/catalog/products'],
+    ['con branchId inválido', '/api/catalog/products?branchId=abc'],
+    ['con onlyAvailable inválido', `/api/catalog/products?branchId=${ID_CENTRO}&onlyAvailable=si`],
+  ])('responde 400 %s y no consulta la base de datos', async (_caso, ruta) => {
+    const { status, cuerpo } = await pedir(ruta);
+
+    expect(status).toBe(400);
+    expect(cuerpo.message).toBe('Datos de entrada inválidos.');
+    expect(findOneMock).not.toHaveBeenCalled();
+  });
+
+  it('responde 404 «Sucursal no encontrada.» si la sucursal no existe', async () => {
+    findOneMock.mockReturnValueOnce(consulta(null));
+
+    const { status, cuerpo } = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}`);
+
+    expect(status).toBe(404);
+    expect(cuerpo.message).toBe('Sucursal no encontrada.');
   });
 });

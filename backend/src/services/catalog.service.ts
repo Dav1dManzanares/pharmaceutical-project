@@ -1,5 +1,9 @@
 // Servicio de negocio: consultas de catálogo, cercanía, relacionados, favoritos y EventoConsulta (HU-04 a HU-15)
+import { AppError } from '../middlewares/error.middleware.js';
+import { Existencia } from '../models/Existencia.model.js';
+import { Producto } from '../models/Producto.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
+import { EstadoProducto, type CondicionVenta } from '../types/enums.js';
 
 // ---------------------------------------------------------------------------
 // HU-04: Ubicación y horarios de sucursales
@@ -42,7 +46,7 @@ const normalizarTexto = (texto: string): string =>
   texto
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '');
+    .replace(/[\u0300-\u036f]/g, '');
 
 const PATRON_HORA = /(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?/g;
 
@@ -149,4 +153,97 @@ export const listBranches = async (fecha: Date = new Date()): Promise<BranchDTO[
     longitud: s.longitud ?? null,
     abierta: isBranchOpen(s.horario, fecha),
   }));
+};
+
+// ---------------------------------------------------------------------------
+// HU-05: Catálogo por sucursal
+// ---------------------------------------------------------------------------
+
+export type EstadoStock = 'Disponible' | 'Pocas unidades' | 'Agotado';
+
+export interface ProductoSucursalDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  precio: number;
+  condicionVenta: CondicionVenta;
+  categoriaId: string;
+  imagen: string | null;
+  disponible: number;
+  estadoStock: EstadoStock;
+}
+
+export interface CatalogoSucursalDTO {
+  sucursal: { id: string; nombre: string };
+  productos: ProductoSucursalDTO[];
+}
+
+/**
+ * RN-08: disponible = cantidad − reservada.
+ * «Agotado» cuando disponible = 0; «Pocas unidades» cuando disponible ≤ umbral mínimo.
+ * Se evalúa «Agotado» primero porque 0 también es menor o igual que el umbral.
+ */
+export const calcularEstadoStock = (
+  cantidad: number,
+  reservada: number,
+  umbralMinimo: number,
+): { disponible: number; estadoStock: EstadoStock } => {
+  const disponible = Math.max(0, cantidad - reservada);
+  if (disponible === 0) return { disponible, estadoStock: 'Agotado' };
+  if (disponible <= umbralMinimo) return { disponible, estadoStock: 'Pocas unidades' };
+  return { disponible, estadoStock: 'Disponible' };
+};
+
+/**
+ * Lista los productos publicados con su disponibilidad en la sucursal indicada.
+ * La disponibilidad se calcula en cada consulta con las existencias vigentes.
+ * Un producto sin existencia registrada en la sucursal se muestra como «Agotado».
+ * Con onlyAvailable = true se ocultan los productos agotados.
+ */
+export const listProductsByBranch = async (
+  branchId: string,
+  onlyAvailable = false,
+): Promise<CatalogoSucursalDTO> => {
+  const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+  if (!sucursal) {
+    throw new AppError('Sucursal no encontrada.', 404);
+  }
+
+  const productos = await Producto.find({ estado: EstadoProducto.PUBLICADO })
+    .select('nombre presentacion precio condicionVenta categoriaId imagenes')
+    .sort({ nombre: 1 })
+    .lean();
+
+  const existencias = await Existencia.find({
+    sucursalId: branchId,
+    productoId: { $in: productos.map((p) => p._id) },
+  })
+    .select('productoId cantidad reservada umbralMinimo')
+    .lean();
+
+  const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
+
+  const catalogo = productos.map((p): ProductoSucursalDTO => {
+    const existencia = existenciaPorProducto.get(String(p._id));
+    const { disponible, estadoStock } = existencia
+      ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+      : { disponible: 0, estadoStock: 'Agotado' as const };
+
+    return {
+      id: String(p._id),
+      nombre: p.nombre,
+      presentacion: p.presentacion,
+      precio: p.precio,
+      condicionVenta: p.condicionVenta,
+      categoriaId: String(p.categoriaId),
+      imagen: p.imagenes?.[0] ?? null,
+      disponible,
+      estadoStock,
+    };
+  });
+
+  return {
+    sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
+    productos: onlyAvailable ? catalogo.filter((p) => p.estadoStock !== 'Agotado') : catalogo,
+  };
 };

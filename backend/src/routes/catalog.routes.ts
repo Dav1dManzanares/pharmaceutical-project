@@ -1,6 +1,10 @@
 import { Router } from 'express';
+import * as catalogController from '../controllers/catalog.controller.js';
 
 // Rutas de catálogo público: sucursales, búsqueda, categorías, filtros, ofertas, detalle y favoritos (HU-04 a HU-15)
 const router = Router();
+
+// HU-04: ubicación y horarios de sucursales (no requiere iniciar sesión)
+router.get('/branches', catalogController.getBranches);
 
 export default router;

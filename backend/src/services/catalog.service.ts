@@ -194,22 +194,89 @@ export const calcularEstadoStock = (
   return { disponible, estadoStock: 'Disponible' };
 };
 
+// ---------------------------------------------------------------------------
+// HU-06: Búsqueda de medicamento por nombre o componente activo
+// ---------------------------------------------------------------------------
+
+export const LONGITUD_MINIMA_BUSQUEDA = 3;
+export const LONGITUD_MAXIMA_BUSQUEDA = 100;
+export const MAX_SUGERENCIAS = 8;
+
+/** Variantes con tilde (minúsculas y mayúsculas) de cada letra base. */
+const VARIANTES_LETRA: Record<string, string> = {
+  a: 'aáàäâÁÀÄÂ',
+  e: 'eéèëêÉÈËÊ',
+  i: 'iíìïîÍÌÏÎ',
+  o: 'oóòöôÓÒÖÔ',
+  u: 'uúùüûÚÙÜÛ',
+  n: 'nñÑ',
+};
+
+const escaparRegex = (caracter: string): string => caracter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Convierte el texto buscado en una expresión regular que acepta coincidencias parciales
+ * y no distingue mayúsculas ni tildes: «acetaminofen» encuentra «Acetaminofén».
+ * Los caracteres especiales se escapan para que el texto del usuario se busque literalmente.
+ */
+export const construirPatronBusqueda = (texto: string): RegExp => {
+  const patron = [...normalizarTexto(texto.trim())]
+    .map((c) => (VARIANTES_LETRA[c] ? `[${VARIANTES_LETRA[c]}]` : escaparRegex(c)))
+    .join('');
+  return new RegExp(patron, 'i');
+};
+
+/** Filtro de productos publicados; con búsqueda, coincide por nombre o componente activo. */
+const filtroProductosPublicados = (search?: string) => {
+  if (!search) return { estado: EstadoProducto.PUBLICADO };
+  const patron = construirPatronBusqueda(search);
+  return {
+    estado: EstadoProducto.PUBLICADO,
+    $or: [{ nombre: patron }, { componentesActivos: patron }],
+  };
+};
+
+export interface SugerenciaProductoDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  condicionVenta: CondicionVenta;
+}
+
+/** Sugerencias de autocompletado: hasta 8 productos publicados que coinciden con el texto. */
+export const suggestProducts = async (search: string): Promise<SugerenciaProductoDTO[]> => {
+  const productos = await Producto.find(filtroProductosPublicados(search))
+    .select('nombre presentacion condicionVenta')
+    .sort({ nombre: 1 })
+    .limit(MAX_SUGERENCIAS)
+    .lean();
+
+  return productos.map((p) => ({
+    id: String(p._id),
+    nombre: p.nombre,
+    presentacion: p.presentacion,
+    condicionVenta: p.condicionVenta,
+  }));
+};
+
 /**
  * Lista los productos publicados con su disponibilidad en la sucursal indicada.
  * La disponibilidad se calcula en cada consulta con las existencias vigentes.
  * Un producto sin existencia registrada en la sucursal se muestra como «Agotado».
  * Con onlyAvailable = true se ocultan los productos agotados.
+ * Con search (HU-06) se filtran por nombre comercial o componente activo.
  */
 export const listProductsByBranch = async (
   branchId: string,
   onlyAvailable = false,
+  search?: string,
 ): Promise<CatalogoSucursalDTO> => {
   const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
   if (!sucursal) {
     throw new AppError('Sucursal no encontrada.', 404);
   }
 
-  const productos = await Producto.find({ estado: EstadoProducto.PUBLICADO })
+  const productos = await Producto.find(filtroProductosPublicados(search))
     .select('nombre presentacion precio condicionVenta categoriaId imagenes')
     .sort({ nombre: 1 })
     .lean();

@@ -1,4 +1,4 @@
-// Pruebas funcionales de catálogo: HU-04 (sucursales) y HU-05 (catálogo por sucursal) (Vitest)
+// Pruebas funcionales de catálogo: HU-04 (sucursales), HU-05 (catálogo por sucursal) y HU-06 (búsqueda) (Vitest)
 // npx vitest run tests/catalog.test.ts
 import type { AddressInfo } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,10 +26,12 @@ import app from '../src/app.js';
 import { AppError } from '../src/middlewares/error.middleware.js';
 import {
   calcularEstadoStock,
+  construirPatronBusqueda,
   isBranchOpen,
   listBranches,
   listProductsByBranch,
   parseHorario,
+  suggestProducts,
 } from '../src/services/catalog.service.js';
 import { CondicionVenta, EstadoProducto } from '../src/types/enums.js';
 
@@ -68,10 +70,11 @@ beforeEach(() => {
   existenciaFindMock.mockReset();
 });
 
-/** Simula una consulta encadenable de Mongoose (.select().sort().lean()) que resuelve con el resultado dado. */
+/** Simula una consulta encadenable de Mongoose (.select().sort().limit().lean()) que resuelve con el resultado dado. */
 const consulta = (resultado: unknown) => ({
   select: vi.fn().mockReturnThis(),
   sort: vi.fn().mockReturnThis(),
+  limit: vi.fn().mockReturnThis(),
   lean: vi.fn().mockResolvedValue(resultado),
 });
 
@@ -385,5 +388,220 @@ describe('HU-05 · Endpoint GET /api/catalog/products', () => {
 
     expect(status).toBe(404);
     expect(cuerpo.message).toBe('Sucursal no encontrada.');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// HU-06: Búsqueda de medicamento por nombre o componente activo
+// ---------------------------------------------------------------------------
+
+/** Filtro que el servicio envía a Producto.find en la llamada indicada. */
+const filtroProductos = (llamada = 0) =>
+  productoFindMock.mock.calls[llamada][0] as {
+    estado: string;
+    $or?: Array<{ nombre?: RegExp; componentesActivos?: RegExp }>;
+  };
+
+describe('HU-06 · Criterio 1: búsqueda desde 3 caracteres por nombre comercial o componente activo', () => {
+  it('filtra los productos publicados por nombre o componente activo', async () => {
+    mockCatalogo();
+
+    await listProductsByBranch(ID_CENTRO, false, 'paracetamol');
+
+    const filtro = filtroProductos();
+    expect(filtro.estado).toBe(EstadoProducto.PUBLICADO);
+    expect(filtro.$or).toEqual([
+      { nombre: expect.any(RegExp) },
+      { componentesActivos: expect.any(RegExp) },
+    ]);
+  });
+
+  it('encuentra un producto por su componente activo («paracetamol» → Acetaminofén)', async () => {
+    mockCatalogo();
+
+    await listProductsByBranch(ID_CENTRO, false, 'paracetamol');
+
+    const patron = filtroProductos().$or?.[1].componentesActivos as RegExp;
+    expect(patron.test('Paracetamol 500 mg')).toBe(true);
+    expect(patron.test('Ibuprofeno 400 mg')).toBe(false);
+  });
+
+  it('sin search conserva el catálogo completo de la HU-05', async () => {
+    mockCatalogo();
+
+    await listProductsByBranch(ID_CENTRO);
+
+    expect(filtroProductos()).toEqual({ estado: EstadoProducto.PUBLICADO });
+  });
+
+  it.each([
+    ['con 2 caracteres', 'ib'],
+    ['con 3 espacios', '%20%20%20'],
+    ['vacía', ''],
+  ])(
+    'responde 400 si la búsqueda llega %s y no consulta la base de datos',
+    async (_caso, texto) => {
+      const { status, cuerpo } = await pedir(
+        `/api/catalog/products?branchId=${ID_CENTRO}&search=${texto}`,
+      );
+
+      expect(status).toBe(400);
+      expect(cuerpo.errors).toEqual({ search: ['La búsqueda requiere al menos 3 caracteres.'] });
+      expect(findOneMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('responde 400 si la búsqueda supera 100 caracteres', async () => {
+    const { status } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&search=${'a'.repeat(101)}`,
+    );
+
+    expect(status).toBe(400);
+  });
+
+  it('GET /api/catalog/products con search responde 200 sin token de sesión', async () => {
+    mockCatalogo();
+
+    const { status } = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}&search=ibu`);
+
+    expect(status).toBe(200);
+    expect(filtroProductos().$or).toBeDefined();
+  });
+});
+
+describe('HU-06 · Criterio 2: mientras se escribe se muestran hasta 8 sugerencias', () => {
+  it('limita las sugerencias a 8 productos publicados que coinciden, ordenados por nombre', async () => {
+    const consultaSugerencias = consulta([]);
+    productoFindMock.mockReturnValueOnce(consultaSugerencias);
+
+    await suggestProducts('ibu');
+
+    expect(filtroProductos().estado).toBe(EstadoProducto.PUBLICADO);
+    expect(filtroProductos().$or).toBeDefined();
+    expect(consultaSugerencias.sort).toHaveBeenCalledWith({ nombre: 1 });
+    expect(consultaSugerencias.limit).toHaveBeenCalledWith(8);
+  });
+
+  it('cada sugerencia trae id, nombre, presentación y condición de venta', async () => {
+    productoFindMock.mockReturnValueOnce(consulta([productosPublicados[1]]));
+
+    const sugerencias = await suggestProducts('ibu');
+
+    expect(sugerencias).toEqual([
+      {
+        id: '6b0e7441d09e1708b7e8d302',
+        nombre: 'Ibuprofeno',
+        presentacion: 'Caja x 10',
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+      },
+    ]);
+  });
+
+  it('GET /api/catalog/products/suggestions responde 200 sin token de sesión', async () => {
+    productoFindMock.mockReturnValueOnce(consulta([productosPublicados[1]]));
+
+    const { status, cuerpo } = await pedir('/api/catalog/products/suggestions?search=ibu');
+
+    expect(status).toBe(200);
+    expect(cuerpo.sugerencias).toHaveLength(1);
+  });
+
+  it.each([
+    ['sin search', '/api/catalog/products/suggestions'],
+    ['con menos de 3 caracteres', '/api/catalog/products/suggestions?search=ib'],
+  ])('responde 400 %s y no consulta la base de datos', async (_caso, ruta) => {
+    const { status } = await pedir(ruta);
+
+    expect(status).toBe(400);
+    expect(productoFindMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('HU-06 · Criterio 3: cada resultado trae nombre, imagen, precio, disponibilidad y condición de venta', () => {
+  it('los resultados de la búsqueda incluyen disponibilidad en la sucursal y condición de venta', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    productoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          ...producto('6b0e7441d09e1708b7e8d305', 'Amoxicilina'),
+          condicionVenta: CondicionVenta.REQUIERE_RECETA,
+        },
+      ]),
+    );
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([
+        { productoId: '6b0e7441d09e1708b7e8d305', cantidad: 20, reservada: 0, umbralMinimo: 8 },
+      ]),
+    );
+
+    const { productos } = await listProductsByBranch(ID_CENTRO, false, 'amoxi');
+
+    expect(productos).toEqual([
+      {
+        id: '6b0e7441d09e1708b7e8d305',
+        nombre: 'Amoxicilina',
+        presentacion: 'Caja x 10',
+        precio: 2.5,
+        condicionVenta: CondicionVenta.REQUIERE_RECETA,
+        categoriaId: ID_CATEGORIA,
+        imagen: '/img/6b0e7441d09e1708b7e8d305.png',
+        disponible: 20,
+        estadoStock: 'Disponible',
+      },
+    ]);
+  });
+
+  it('la búsqueda se combina con «Solo disponibles»', async () => {
+    mockCatalogo();
+
+    const { productos } = await listProductsByBranch(ID_CENTRO, true, 'a');
+
+    expect(productos.every((p) => p.estadoStock !== 'Agotado')).toBe(true);
+  });
+});
+
+describe('HU-06 · Criterio 4: coincidencias parciales, sin distinguir mayúsculas ni tildes', () => {
+  it.each([
+    ['parcial al inicio', 'ibu', 'Ibuprofeno', true],
+    ['parcial en medio', 'profen', 'Ibuprofeno', true],
+    ['sin tilde encuentra con tilde', 'acetaminofen', 'Acetaminofén', true],
+    ['mayúsculas encuentra minúsculas', 'ACETAMINOFEN', 'Acetaminofén', true],
+    ['tilde en la búsqueda encuentra sin tilde', 'ibuprofén', 'Ibuprofeno', true],
+    ['inicial con tilde en mayúscula', 'acido', 'Ácido ascórbico 1000 mg', true],
+    ['ñ se trata como n', 'nino', 'Jarabe para niño', true],
+    ['texto distinto no coincide', 'amoxi', 'Ibuprofeno', false],
+  ])('%s: «%s» en «%s» → %s', (_caso, busqueda, texto, esperado) => {
+    expect(construirPatronBusqueda(busqueda).test(texto)).toBe(esperado);
+  });
+
+  it('busca los caracteres especiales literalmente', () => {
+    const patron = construirPatronBusqueda('70%.*(');
+
+    expect(patron.test('Alcohol etílico 70%.*(')).toBe(true);
+    expect(patron.test('Alcohol etílico 70% gel')).toBe(false);
+  });
+});
+
+describe('HU-06 · Criterio 5: sin coincidencias se devuelve una lista vacía', () => {
+  it('GET /api/catalog/products con search sin coincidencias responde 200 y productos = []', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    productoFindMock.mockReturnValueOnce(consulta([]));
+    existenciaFindMock.mockReturnValueOnce(consulta([]));
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&search=xyzxyz`,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.productos).toEqual([]);
+  });
+
+  it('GET /api/catalog/products/suggestions sin coincidencias responde 200 y sugerencias = []', async () => {
+    productoFindMock.mockReturnValueOnce(consulta([]));
+
+    const { status, cuerpo } = await pedir('/api/catalog/products/suggestions?search=xyzxyz');
+
+    expect(status).toBe(200);
+    expect(cuerpo.sugerencias).toEqual([]);
   });
 });

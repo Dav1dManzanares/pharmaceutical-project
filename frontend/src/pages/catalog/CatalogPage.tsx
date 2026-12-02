@@ -5,15 +5,19 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   MapPin,
   PackageOpen,
   RefreshCw,
   ShoppingCart,
+  Tag,
   X,
 } from 'lucide-react';
 import { addCartItemRequest, revalidateCartRequest } from '../../api/cart.api';
 import {
   buildCategoryNameMap,
+  findCategoryInTree,
   getCatalogCategoriesRequest,
   getCatalogProductsRequest,
   type CatalogProductItem,
@@ -22,7 +26,7 @@ import { getApiErrorMessage } from '../../api/http';
 import { ProductCard } from '../../components/ProductCard';
 import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
-import { CondicionVenta, Rol, type ProductCardDTO } from '../../types';
+import { CondicionVenta, Rol, type CategoryDTO, type ProductCardDTO } from '../../types';
 
 export const CatalogPage = () => {
   const { user } = useAuth();
@@ -45,11 +49,15 @@ export const CatalogPage = () => {
   const rawSearch = (searchParams.get('search') ?? '').trim();
   const activeSearch = rawSearch.length >= 3 ? rawSearch : undefined;
   const searchTooShort = rawSearch.length > 0 && rawSearch.length < 3;
+  const selectedCategoryId = (searchParams.get('categoryId') ?? '').trim();
 
   const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false);
   const [rawProducts, setRawProducts] = useState<CatalogProductItem[]>([]);
   const [loadingProducts, setLoadingProducts] = useState<boolean>(false);
   const [productsError, setProductsError] = useState<string | null>(null);
+  const [categories, setCategories] = useState<CategoryDTO[]>([]);
+  const [categoriesLoading, setCategoriesLoading] = useState<boolean>(true);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
   const [categoryNames, setCategoryNames] = useState<Map<string, string>>(() => new Map());
 
   const [addingProductId, setAddingProductId] = useState<string | null>(null);
@@ -64,12 +72,20 @@ export const CatalogPage = () => {
   useEffect(() => {
     let active = true;
     const loadCategories = async () => {
+      setCategoriesLoading(true);
+      setCategoriesError(null);
       try {
         const categorias = await getCatalogCategoriesRequest();
         if (!active) return;
+        setCategories(categorias);
         setCategoryNames(buildCategoryNameMap(categorias));
-      } catch {
-        // Si fallan las categorías, las tarjetas mantienen el texto de respaldo
+      } catch (err) {
+        if (!active) return;
+        setCategoriesError(
+          getApiErrorMessage(err, 'No se pudieron cargar las categorías del catálogo.'),
+        );
+      } finally {
+        if (active) setCategoriesLoading(false);
       }
     };
     void loadCategories();
@@ -77,6 +93,20 @@ export const CatalogPage = () => {
       active = false;
     };
   }, []);
+
+  const selectedCategoryInfo = useMemo(
+    () => findCategoryInTree(categories, selectedCategoryId),
+    [categories, selectedCategoryId],
+  );
+
+  const selectedCategoryLabel = useMemo(() => {
+    if (selectedCategoryInfo) {
+      return selectedCategoryInfo.subcategory
+        ? `${selectedCategoryInfo.root.nombre} / ${selectedCategoryInfo.subcategory.nombre}`
+        : selectedCategoryInfo.root.nombre;
+    }
+    return selectedCategoryId ? 'Categoría seleccionada' : null;
+  }, [selectedCategoryId, selectedCategoryInfo]);
 
   const loadProducts = useCallback(async () => {
     if (!selectedBranch) {
@@ -95,6 +125,7 @@ export const CatalogPage = () => {
         branchId: selectedBranch.id,
         onlyAvailable,
         search: activeSearch,
+        categoryId: selectedCategoryId || undefined,
       });
       if (seq !== catalogRequestSeq.current) return;
       setRawProducts(result.productos);
@@ -108,7 +139,7 @@ export const CatalogPage = () => {
         setLoadingProducts(false);
       }
     }
-  }, [activeSearch, onlyAvailable, selectedBranch]);
+  }, [activeSearch, onlyAvailable, selectedBranch, selectedCategoryId]);
 
   const products = useMemo<ProductCardDTO[]>(
     () =>
@@ -138,6 +169,16 @@ export const CatalogPage = () => {
   const handleClearSearch = () => {
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete('search');
+    setSearchParams(nextParams);
+  };
+
+  const handleSelectCategory = (categoryId: string | null) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (categoryId) {
+      nextParams.set('categoryId', categoryId);
+    } else {
+      nextParams.delete('categoryId');
+    }
     setSearchParams(nextParams);
   };
 
@@ -312,6 +353,23 @@ export const CatalogPage = () => {
           <span>Solo disponibles</span>
         </label>
 
+        {selectedCategoryLabel && (
+          <div className="catalog-search-pill">
+            <Tag size={12} />
+            <span>
+              Categoría: <strong>{selectedCategoryLabel}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSelectCategory(null)}
+              aria-label="Quitar filtro de categoría"
+              title="Quitar filtro de categoría"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
         {rawSearch && (
           <div className="catalog-search-pill">
             <span>
@@ -452,7 +510,8 @@ export const CatalogPage = () => {
             </h2>
             <p style={{ color: 'var(--muted)', margin: '6px 0 18px' }}>
               Cada sede mantiene su propio inventario. Selecciona la farmacia más cercana para ver
-              los productos disponibles, pocas unidades o agotados.
+              los productos disponibles, pocas unidades o agotados
+              {selectedCategoryLabel ? ` en ${selectedCategoryLabel}` : ''}.
             </p>
           </div>
 
@@ -491,101 +550,217 @@ export const CatalogPage = () => {
             </div>
           )}
         </div>
-      ) : loadingProducts ? (
-        <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }}>
-          <p style={{ color: 'var(--muted)', margin: 0 }}>
-            Consultando existencias en <strong>{selectedBranch.nombre}</strong>...
-          </p>
-        </div>
-      ) : productsError ? (
-        <div className="alert alert-error" role="alert">
-          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <span>{productsError}</span>
-            <button type="button" className="btn btn-soft" onClick={() => void loadProducts()}>
-              Reintentar
-            </button>
-          </div>
-        </div>
       ) : (
-        <>
-          <div className="catalog-summary-bar">
-            <div className="catalog-summary-branch">
-              <span className="badge badge-teal">
-                <MapPin size={12} />
-                {selectedBranch.nombre}
+        <div className="catalog-layout">
+          <aside className="catalog-sidebar card" aria-label="Categorías del catálogo">
+            <div className="catalog-sidebar-head">
+              <span className="catalog-control-label">
+                <Tag size={14} />
+                <span>Categorías</span>
               </span>
-              {selectedBranch.abierta !== null && selectedBranch.abierta !== undefined && (
-                <span className={`badge ${selectedBranch.abierta ? 'badge-lime' : 'badge-neutral'}`}>
-                  {selectedBranch.abierta ? 'Abierta' : 'Cerrada'}
-                </span>
-              )}
-              <span style={{ fontSize: 13, color: 'var(--muted)' }}>
-                {products.length} {products.length === 1 ? 'producto' : 'productos'}
-                {onlyAvailable ? ' con existencias' : ' en catálogo'}
-              </span>
-            </div>
-
-            <div className="catalog-summary-badges">
-              <span className="badge badge-lime">Disponibles: {stockCounts.available}</span>
-              <span className="badge badge-yellow">Pocas unidades: {stockCounts.low}</span>
-              {!onlyAvailable && (
-                <span className="badge badge-danger">Agotados: {stockCounts.out}</span>
+              {selectedCategoryId && (
+                <button
+                  type="button"
+                  className="catalog-sidebar-clear"
+                  onClick={() => handleSelectCategory(null)}
+                >
+                  Ver todas
+                </button>
               )}
             </div>
-          </div>
 
-          {products.length === 0 ? (
-            <div className="placeholder-box">
-              <span className="icon-circle icon-circle-lime" style={{ margin: '0 auto' }}>
-                <PackageOpen size={18} />
-              </span>
-              <h2>Sin productos para mostrar</h2>
-              <p>
-                {onlyAvailable
-                  ? `No hay productos con existencias disponibles en ${selectedBranch.nombre} con los filtros actuales.`
-                  : activeSearch
-                    ? `No encontramos medicamentos que coincidan con "${activeSearch}" en ${selectedBranch.nombre}.`
-                    : `No hay productos publicados disponibles para consultar en ${selectedBranch.nombre}.`}
+            {categoriesLoading ? (
+              <p style={{ fontSize: 12, color: 'var(--muted)', margin: 0 }}>
+                Cargando categorías...
               </p>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'center',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                  marginTop: 18,
-                }}
-              >
-                {onlyAvailable && (
-                  <button
-                    type="button"
-                    className="btn btn-lime"
-                    onClick={() => setOnlyAvailable(false)}
-                  >
-                    Mostrar también agotados
-                  </button>
-                )}
-                {rawSearch && (
-                  <button type="button" className="btn btn-ghost" onClick={handleClearSearch}>
-                    Limpiar búsqueda
-                  </button>
-                )}
+            ) : categoriesError ? (
+              <p style={{ fontSize: 12, color: 'var(--danger-text)', margin: 0 }}>
+                {categoriesError}
+              </p>
+            ) : (
+              <nav className="catalog-cat-list" aria-label="Navegación por categorías">
+                <button
+                  type="button"
+                  className={`catalog-cat-btn${!selectedCategoryId ? ' is-active' : ''}`}
+                  onClick={() => handleSelectCategory(null)}
+                >
+                  <span>Todas las categorías</span>
+                </button>
+
+                {categories.map((cat) => {
+                  const subcategorias = cat.subcategorias ?? [];
+                  const hasSubcategories = subcategorias.length > 0;
+                  const isRootSelected = selectedCategoryId === cat.id;
+                  const isBranchOpen = selectedCategoryInfo?.root.id === cat.id;
+
+                  return (
+                    <div key={cat.id} className="catalog-cat-group">
+                      <button
+                        type="button"
+                        className={`catalog-cat-btn${
+                          isRootSelected
+                            ? ' is-active'
+                            : isBranchOpen
+                              ? ' is-parent-active'
+                              : ''
+                        }`}
+                        onClick={() => handleSelectCategory(cat.id)}
+                        aria-expanded={hasSubcategories ? isBranchOpen : undefined}
+                      >
+                        <span>{cat.nombre}</span>
+                        {hasSubcategories &&
+                          (isBranchOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
+                      </button>
+
+                      {hasSubcategories && isBranchOpen && (
+                        <div className="catalog-subcat-list">
+                          <button
+                            type="button"
+                            className={`catalog-subcat-btn${isRootSelected ? ' is-active' : ''}`}
+                            onClick={() => handleSelectCategory(cat.id)}
+                          >
+                            Todas en {cat.nombre}
+                          </button>
+
+                          {subcategorias.map((sub) => (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              className={`catalog-subcat-btn${
+                                selectedCategoryId === sub.id ? ' is-active' : ''
+                              }`}
+                              onClick={() => handleSelectCategory(sub.id)}
+                            >
+                              {sub.nombre}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </nav>
+            )}
+          </aside>
+
+          <div className="catalog-main">
+            {loadingProducts ? (
+              <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }}>
+                <p style={{ color: 'var(--muted)', margin: 0 }}>
+                  Consultando existencias en <strong>{selectedBranch.nombre}</strong>...
+                </p>
               </div>
-            </div>
-          ) : (
-            <div className="grid-4">
-              {products.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  onAddToCart={(item) => void handleAddToCart(item)}
-                  adding={addingProductId === product.id}
-                />
-              ))}
-            </div>
-          )}
-        </>
+            ) : productsError ? (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <span>{productsError}</span>
+                  <button type="button" className="btn btn-soft" onClick={() => void loadProducts()}>
+                    Reintentar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="catalog-summary-bar">
+                  <div className="catalog-summary-branch">
+                    <span className="badge badge-teal">
+                      <MapPin size={12} />
+                      {selectedBranch.nombre}
+                    </span>
+                    {selectedBranch.abierta !== null && selectedBranch.abierta !== undefined && (
+                      <span
+                        className={`badge ${selectedBranch.abierta ? 'badge-lime' : 'badge-neutral'}`}
+                      >
+                        {selectedBranch.abierta ? 'Abierta' : 'Cerrada'}
+                      </span>
+                    )}
+                    {selectedCategoryLabel && (
+                      <span className="badge badge-neutral">
+                        <Tag size={11} />
+                        {selectedCategoryLabel}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 13, color: 'var(--muted)' }}>
+                      {products.length} {products.length === 1 ? 'producto' : 'productos'}
+                      {onlyAvailable ? ' con existencias' : ' en catálogo'}
+                    </span>
+                  </div>
+
+                  <div className="catalog-summary-badges">
+                    <span className="badge badge-lime">Disponibles: {stockCounts.available}</span>
+                    <span className="badge badge-yellow">Pocas unidades: {stockCounts.low}</span>
+                    {!onlyAvailable && (
+                      <span className="badge badge-danger">Agotados: {stockCounts.out}</span>
+                    )}
+                  </div>
+                </div>
+
+                {products.length === 0 ? (
+                  <div className="placeholder-box">
+                    <span className="icon-circle icon-circle-lime" style={{ margin: '0 auto' }}>
+                      <PackageOpen size={18} />
+                    </span>
+                    <h2>Sin productos para mostrar</h2>
+                    <p>
+                      {selectedCategoryLabel
+                        ? `No hay productos disponibles para "${selectedCategoryLabel}" en ${selectedBranch.nombre}${onlyAvailable || activeSearch ? ' con los filtros aplicados' : ''}.`
+                        : onlyAvailable
+                          ? `No hay productos con existencias disponibles en ${selectedBranch.nombre} con los filtros actuales.`
+                          : activeSearch
+                            ? `No encontramos medicamentos que coincidan con "${activeSearch}" en ${selectedBranch.nombre}.`
+                            : `No hay productos publicados disponibles para consultar en ${selectedBranch.nombre}.`}
+                    </p>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'center',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        marginTop: 18,
+                      }}
+                    >
+                      {selectedCategoryId && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => handleSelectCategory(null)}
+                        >
+                          Ver todas las categorías
+                        </button>
+                      )}
+                      {onlyAvailable && (
+                        <button
+                          type="button"
+                          className="btn btn-lime"
+                          onClick={() => setOnlyAvailable(false)}
+                        >
+                          Mostrar también agotados
+                        </button>
+                      )}
+                      {rawSearch && (
+                        <button type="button" className="btn btn-ghost" onClick={handleClearSearch}>
+                          Limpiar búsqueda
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid-4">
+                    {products.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        onAddToCart={(item) => void handleAddToCart(item)}
+                        adding={addingProductId === product.id}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       )}
     </section>
   );

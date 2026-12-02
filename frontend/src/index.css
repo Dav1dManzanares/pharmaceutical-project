@@ -1227,3 +1227,196 @@ textarea {
     justify-content: center;
   }
 }
+
+/* ==========================================================================
+   Categorías y Subcategorías en Catálogo e Inicio (HU-07)
+   ========================================================================== */
+.catalog-layout {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.catalog-sidebar {
+  padding: 18px;
+  position: sticky;
+  top: 16px;
+}
+
+.catalog-sidebar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.catalog-sidebar-clear {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--forest);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.catalog-cat-list {
+  display: grid;
+  gap: 6px;
+}
+
+.catalog-cat-group {
+  display: grid;
+  gap: 4px;
+}
+
+.catalog-cat-btn {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--head);
+  text-align: left;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.catalog-cat-btn:hover {
+  background: var(--surf);
+}
+
+.catalog-cat-btn.is-active {
+  background: var(--lime);
+  color: var(--forest);
+  font-weight: 700;
+}
+
+.catalog-cat-btn.is-parent-active {
+  background: rgba(160, 232, 112, 0.28);
+  border-color: rgba(21, 53, 2, 0.18);
+  color: var(--forest);
+}
+
+.catalog-subcat-list {
+  display: grid;
+  gap: 3px;
+  margin-left: 12px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.catalog-subcat-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.catalog-subcat-btn:hover {
+  background: var(--surf);
+  color: var(--head);
+}
+
+.catalog-subcat-btn.is-active {
+  background: rgba(160, 232, 112, 0.45);
+  color: var(--forest);
+  font-weight: 700;
+}
+
+.catalog-main {
+  min-width: 0;
+}
+
+.home-categories-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.home-category-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.home-category-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.home-category-title {
+  font-family: var(--fh);
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--head);
+  display: block;
+}
+
+.home-category-title:hover {
+  color: var(--forest);
+}
+
+.home-category-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.home-subcat-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.home-subcat-link {
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.home-subcat-link:hover {
+  background: var(--lime);
+  color: var(--forest);
+}
+
+.home-category-cta {
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--forest);
+}
+
+.home-category-cta:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 860px) {
+  .catalog-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .catalog-sidebar {
+    position: static;
+  }
+}

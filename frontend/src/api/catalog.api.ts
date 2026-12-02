@@ -100,6 +100,33 @@ export const buildCategoryNameMap = (categories: CategoryDTO[]): Map<string, str
   return map;
 };
 
+export interface CategorySelection {
+  root: CategoryDTO;
+  subcategory: CategoryDTO | null;
+}
+
+/**
+ * Localiza una categoría o subcategoría seleccionada dentro del árbol de categorías.
+ */
+export const findCategoryInTree = (
+  categories: CategoryDTO[],
+  categoryId: string | null | undefined,
+): CategorySelection | null => {
+  if (!categoryId) return null;
+
+  for (const root of categories) {
+    if (root.id === categoryId) {
+      return { root, subcategory: null };
+    }
+    const sub = root.subcategorias?.find((child) => child.id === categoryId) ?? null;
+    if (sub) {
+      return { root, subcategory: sub };
+    }
+  }
+
+  return null;
+};
+
 /**
  * GET /api/catalog/branches
  */

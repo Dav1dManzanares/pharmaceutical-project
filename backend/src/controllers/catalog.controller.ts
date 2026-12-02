@@ -156,3 +156,39 @@ export const getSuggestions = async (
     next(error);
   }
 };
+
+const productDetailParamsSchema = z.object({
+  id: z
+    .string({
+      required_error: 'El identificador de producto es obligatorio.',
+      invalid_type_error: 'Identificador de producto inválido.',
+    })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, 'Identificador de producto inválido.'),
+});
+
+const productDetailQuerySchema = z.object({
+  branchId: z
+    .string({
+      required_error: 'Selecciona una sucursal.',
+      invalid_type_error: 'Selecciona una sucursal válida.',
+    })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, 'Selecciona una sucursal válida.'),
+});
+
+// HU-08 y HU-09: GET /api/catalog/products/:id?branchId= — ficha técnica completa + EventoConsulta
+export const getProductDetail = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { id } = productDetailParamsSchema.parse(req.params);
+    const { branchId } = productDetailQuerySchema.parse(req.query);
+    const producto = await catalogService.getProductDetailByBranch(id, branchId);
+    res.status(200).json({ producto });
+  } catch (error) {
+    next(error);
+  }
+};

@@ -1,8 +1,10 @@
 // Servicio de negocio: consultas de catálogo, cercanía, relacionados, favoritos y EventoConsulta (HU-04 a HU-15)
 import { AppError } from '../middlewares/error.middleware.js';
 import { Categoria } from '../models/Categoria.model.js';
+import { EventoConsulta } from '../models/EventoConsulta.model.js';
 import { Existencia } from '../models/Existencia.model.js';
 import { Producto } from '../models/Producto.model.js';
+import { Promocion } from '../models/Promocion.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
 import { EstadoProducto, type CondicionVenta } from '../types/enums.js';
 
@@ -422,5 +424,120 @@ export const listProductsByBranch = async (
   return {
     sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
     productos: onlyAvailable ? catalogo.filter((p) => p.estadoStock !== 'Agotado') : catalogo,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-08 y HU-09: Detalle completo del producto + EventoConsulta
+// ---------------------------------------------------------------------------
+
+export interface ProductoDetalleDTO {
+  id: string;
+  nombre: string;
+  descripcion: string;
+  presentacion: string;
+  componentesActivos: string;
+  modoUso: string;
+  contraindicaciones: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  precioVigente: number;
+  condicionVenta: CondicionVenta;
+  estado: EstadoProducto;
+  imagenes: string[];
+  disponible: number;
+  estadoStock: EstadoStock;
+}
+
+/**
+ * Devuelve la ficha técnica completa de un producto publicado junto con su precio vigente,
+ * condición de venta (HU-09) y disponibilidad en la sucursal indicada, registrando
+ * automáticamente un EventoConsulta (HU-08) para alimentar el reporte Top 10 (HU-20).
+ */
+export const getProductDetailByBranch = async (
+  productId: string,
+  branchId: string,
+): Promise<ProductoDetalleDTO> => {
+  const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+  if (!sucursal) {
+    throw new AppError('Sucursal no encontrada.', 404);
+  }
+
+  const producto = await Producto.findOne({
+    _id: productId,
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select(
+      'nombre descripcion presentacion componentesActivos modoUso contraindicaciones precio condicionVenta estado categoriaId imagenes',
+    )
+    .lean();
+
+  if (!producto) {
+    throw new AppError('Producto no encontrado.', 404);
+  }
+
+  const ahora = new Date();
+  const [categoria, existencia, promociones] = await Promise.all([
+    Categoria.findById(producto.categoriaId).select('nombre').lean(),
+    Existencia.findOne({ productoId: producto._id, sucursalId: branchId })
+      .select('cantidad reservada umbralMinimo')
+      .lean(),
+    Promocion.find({
+      productoId: producto._id,
+      activa: true,
+      fechaInicio: { $lte: ahora },
+      fechaFin: { $gte: ahora },
+    })
+      .select('precioPromocional')
+      .lean(),
+  ]);
+
+  const { disponible, estadoStock } = existencia
+    ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+    : { disponible: 0, estadoStock: 'Agotado' as const };
+
+  let mejorPromo: number | null = null;
+  for (const promo of promociones) {
+    if (promo.precioPromocional < producto.precio) {
+      if (mejorPromo === null || promo.precioPromocional < mejorPromo) {
+        mejorPromo = promo.precioPromocional;
+      }
+    }
+  }
+
+  const precioPromocional = mejorPromo !== null ? Math.round(mejorPromo * 100) / 100 : null;
+  const porcentajeDescuento =
+    precioPromocional !== null
+      ? Math.round(((producto.precio - precioPromocional) / producto.precio) * 100)
+      : null;
+
+  await EventoConsulta.create({
+    productoId: producto._id,
+    sucursalId: sucursal._id,
+    fechaHora: ahora,
+  });
+
+  return {
+    id: String(producto._id),
+    nombre: producto.nombre,
+    descripcion: producto.descripcion,
+    presentacion: producto.presentacion,
+    componentesActivos: producto.componentesActivos,
+    modoUso: producto.modoUso,
+    contraindicaciones: producto.contraindicaciones,
+    categoriaId: String(producto.categoriaId),
+    categoriaNombre: categoria?.nombre ?? 'Sin categoría',
+    precioRegular: producto.precio,
+    precioPromocional,
+    porcentajeDescuento,
+    precioVigente: precioPromocional ?? producto.precio,
+    condicionVenta: producto.condicionVenta,
+    estado: producto.estado,
+    imagenes: producto.imagenes ?? [],
+    disponible,
+    estadoStock,
   };
 };

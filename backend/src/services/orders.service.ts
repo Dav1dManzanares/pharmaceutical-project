@@ -626,3 +626,265 @@ export const cancelOrderByClient = async (
     ),
   };
 };
+
+// ---------------------------------------------------------------------------
+// HU-17: Gestión de pedidos por sucursal (Empleado)
+// ---------------------------------------------------------------------------
+
+/** Matriz estricta de transiciones permitidas para el empleado (HU-17). */
+export const ALLOWED_STATUS_TRANSITIONS: Record<EstadoPedido, readonly EstadoPedido[]> = {
+  [EstadoPedido.PENDIENTE]: [EstadoPedido.EN_PREPARACION, EstadoPedido.CANCELADO],
+  [EstadoPedido.EN_PREPARACION]: [EstadoPedido.LISTO_PARA_RETIRO, EstadoPedido.CANCELADO],
+  [EstadoPedido.LISTO_PARA_RETIRO]: [EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO],
+  [EstadoPedido.ENTREGADO]: [],
+  [EstadoPedido.CANCELADO]: [],
+};
+
+interface ClientePoblado {
+  _id: unknown;
+  nombre: string;
+  correo?: string;
+  telefono?: string;
+}
+
+export interface BranchOrderDTO {
+  id: string;
+  numero: string;
+  fecha: Date;
+  estado: EstadoPedido;
+  estadoTexto: string;
+  cliente: {
+    id: string;
+    nombre: string;
+    correo: string;
+    telefono: string;
+  } | null;
+  items: Array<{
+    productoId: string;
+    nombre: string;
+    cantidad: number;
+    precioUnitario: number;
+    subtotal: number;
+  }>;
+  total: number;
+  fechaLimiteRetiro: Date | null;
+  motivoCancelacion: string | null;
+  transicionesPermitidas: EstadoPedido[];
+}
+
+export interface BranchOrdersListDTO {
+  sucursal: { id: string; nombre: string } | null;
+  pedidos: BranchOrderDTO[];
+}
+
+export interface UpdateOrderStatusInput {
+  pedidoId: string;
+  sucursalId: string;
+  empleadoId: string;
+  nuevoEstado: EstadoPedido;
+  motivoCancelacion?: string;
+}
+
+const buildBranchOrderDTO = (pedido: {
+  _id: unknown;
+  numero: string;
+  fecha: Date;
+  estado: EstadoPedido;
+  clienteId: ClientePoblado | null;
+  items: Array<{
+    productoId: unknown;
+    nombre: string;
+    cantidad: number;
+    precioUnitario: number;
+    subtotal: number;
+  }>;
+  total: number;
+  fechaLimiteRetiro?: Date | null;
+  motivoCancelacion?: string | null;
+}): BranchOrderDTO => {
+  const c = pedido.clienteId;
+  return {
+    id: String(pedido._id),
+    numero: pedido.numero,
+    fecha: pedido.fecha,
+    estado: pedido.estado,
+    estadoTexto: ESTADO_PEDIDO_TEXTO[pedido.estado],
+    cliente: c
+      ? {
+          id: String(c._id),
+          nombre: c.nombre,
+          correo: c.correo ?? '',
+          telefono: c.telefono ?? '',
+        }
+      : null,
+    items: pedido.items.map((item) => ({
+      productoId: String(item.productoId),
+      nombre: item.nombre,
+      cantidad: item.cantidad,
+      precioUnitario: item.precioUnitario,
+      subtotal: item.subtotal,
+    })),
+    total: pedido.total,
+    fechaLimiteRetiro: pedido.fechaLimiteRetiro ?? null,
+    motivoCancelacion: pedido.motivoCancelacion ?? null,
+    transicionesPermitidas: [...ALLOWED_STATUS_TRANSITIONS[pedido.estado]],
+  };
+};
+
+const deductDeliveredStock = async (
+  items: ReadonlyArray<{ productoId: unknown; cantidad: number }>,
+  sucursalId: unknown,
+): Promise<void> => {
+  for (const item of items) {
+    await Existencia.updateOne({ productoId: item.productoId, sucursalId }, [
+      {
+        $set: {
+          cantidad: {
+            $max: [0, { $subtract: ['$cantidad', item.cantidad] }],
+          },
+          reservada: {
+            $max: [0, { $subtract: ['$reservada', item.cantidad] }],
+          },
+        },
+      },
+    ]);
+  }
+};
+
+/**
+ * Lista únicamente los pedidos de la sucursal asignada al empleado, ordenados
+ * cronológicamente por llegada (más antiguo primero), venciendo previamente
+ * cualquier pedido con más de 48 h en «Listo para retiro».
+ */
+export const listBranchOrders = async (
+  sucursalId: string,
+  estado?: EstadoPedido,
+): Promise<BranchOrdersListDTO> => {
+  await expireOverdueOrders({ sucursalId });
+
+  const query: Record<string, unknown> = { sucursalId };
+  if (estado) {
+    query.estado = estado;
+  }
+
+  const [sucursal, pedidos] = await Promise.all([
+    Sucursal.findOne({ _id: sucursalId }).select('nombre').lean(),
+    Pedido.find(query)
+      .populate<{ clienteId: ClientePoblado | null }>('clienteId', 'nombre correo telefono')
+      .sort({ fecha: 1, _id: 1 })
+      .lean(),
+  ]);
+
+  return {
+    sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+    pedidos: pedidos.map((p) => buildBranchOrderDTO(p)),
+  };
+};
+
+/**
+ * Actualiza el estado de un pedido perteneciente a la sucursal del empleado
+ * respetando estrictamente la matriz de transiciones, exigiendo motivo en
+ * cancelaciones y ajustando el inventario al entregar o cancelar.
+ */
+export const updateOrderStatusByStaff = async (
+  input: UpdateOrderStatusInput,
+): Promise<{ message: string; pedido: BranchOrderDTO }> => {
+  const { pedidoId, sucursalId, empleadoId, nuevoEstado, motivoCancelacion } = input;
+
+  const pedido = await Pedido.findOne({ _id: pedidoId, sucursalId })
+    .populate<{ clienteId: ClientePoblado | null }>('clienteId', 'nombre correo telefono')
+    .lean();
+
+  if (!pedido) {
+    throw new AppError('Pedido no encontrado en tu sucursal.', 404);
+  }
+
+  if (isOrderOverdue(pedido.estado, pedido.fechaLimiteRetiro)) {
+    await expireSingleOverdueOrder(pedido._id, pedido.items, sucursalId);
+    throw new AppError(
+      `El pedido superó el plazo de ${BUSINESS_CONSTANTS.ORDER_PICKUP_DEADLINE_HOURS} horas para retiro y fue cancelado automáticamente.`,
+      400,
+    );
+  }
+
+  const permitidos = ALLOWED_STATUS_TRANSITIONS[pedido.estado];
+  if (!permitidos.includes(nuevoEstado)) {
+    throw new AppError(
+      `Transición no permitida: no se puede cambiar un pedido de «${ESTADO_PEDIDO_TEXTO[pedido.estado]}» a «${ESTADO_PEDIDO_TEXTO[nuevoEstado]}».`,
+      400,
+    );
+  }
+
+  const motivoLimpio = motivoCancelacion?.trim() ?? '';
+  if (nuevoEstado === EstadoPedido.CANCELADO && motivoLimpio.length < 5) {
+    throw new AppError(
+      'Debes indicar un motivo de cancelación (mínimo 5 caracteres) para cancelar el pedido.',
+      400,
+    );
+  }
+
+  const now = new Date();
+  const updateFields: Record<string, unknown> = {
+    estado: nuevoEstado,
+    empleadoId,
+  };
+
+  let nuevaFechaLimite: Date | null = pedido.fechaLimiteRetiro ?? null;
+  let nuevoMotivo: string | null = pedido.motivoCancelacion ?? null;
+
+  if (nuevoEstado === EstadoPedido.LISTO_PARA_RETIRO) {
+    nuevaFechaLimite = new Date(
+      now.getTime() + BUSINESS_CONSTANTS.ORDER_PICKUP_DEADLINE_HOURS * 60 * 60 * 1000,
+    );
+    updateFields.fechaLimiteRetiro = nuevaFechaLimite;
+  }
+
+  if (nuevoEstado === EstadoPedido.CANCELADO) {
+    nuevoMotivo = motivoLimpio;
+    updateFields.motivoCancelacion = nuevoMotivo;
+  }
+
+  const updated = await Pedido.findOneAndUpdate(
+    {
+      _id: pedido._id,
+      sucursalId,
+      estado: pedido.estado,
+    },
+    { $set: updateFields },
+    { new: true },
+  );
+
+  if (!updated) {
+    throw new AppError(
+      'El estado del pedido cambió recientemente. Actualiza el listado e intenta de nuevo.',
+      409,
+    );
+  }
+
+  if (nuevoEstado === EstadoPedido.ENTREGADO) {
+    await deductDeliveredStock(pedido.items, sucursalId);
+    // Punto de integración cierre Parte 2: evaluar alerta de stock (HU-19)
+  } else if (nuevoEstado === EstadoPedido.CANCELADO) {
+    await releaseOrderReservations(pedido.items, sucursalId);
+  }
+
+  // Punto de integración HU-23: disparar notificación al cliente por cambio de estado
+
+  const mensajesPorEstado: Record<EstadoPedido, string> = {
+    [EstadoPedido.PENDIENTE]: 'Estado actualizado a Pendiente.',
+    [EstadoPedido.EN_PREPARACION]: 'El pedido pasó a «En preparación».',
+    [EstadoPedido.LISTO_PARA_RETIRO]: `El pedido está «Listo para retiro» (plazo de ${BUSINESS_CONSTANTS.ORDER_PICKUP_DEADLINE_HOURS} horas).`,
+    [EstadoPedido.ENTREGADO]: 'Pedido marcado como «Entregado» y existencias descontadas.',
+    [EstadoPedido.CANCELADO]: 'Pedido cancelado y existencias reservadas liberadas.',
+  };
+
+  return {
+    message: mensajesPorEstado[nuevoEstado],
+    pedido: buildBranchOrderDTO({
+      ...pedido,
+      estado: nuevoEstado,
+      fechaLimiteRetiro: nuevaFechaLimite,
+      motivoCancelacion: nuevoMotivo,
+    }),
+  };
+};

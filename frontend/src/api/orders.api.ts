@@ -56,6 +56,42 @@ export interface CancelOrderResponse {
   comprobante: OrderReceiptDTO;
 }
 
+export interface BranchOrderClientDTO {
+  id: string;
+  nombre: string;
+  correo: string;
+  telefono: string;
+}
+
+export interface BranchOrderDTO {
+  id: string;
+  numero: string;
+  fecha: string;
+  estado: EstadoPedido;
+  estadoTexto: string;
+  cliente: BranchOrderClientDTO | null;
+  items: OrderItemDTO[];
+  total: number;
+  fechaLimiteRetiro: string | null;
+  motivoCancelacion: string | null;
+  transicionesPermitidas: EstadoPedido[];
+}
+
+export interface BranchOrdersResponse {
+  sucursal: { id: string; nombre: string } | null;
+  pedidos: BranchOrderDTO[];
+}
+
+export interface UpdateOrderStatusPayload {
+  estado: EstadoPedido;
+  motivoCancelacion?: string;
+}
+
+export interface UpdateOrderStatusResponse {
+  message: string;
+  pedido: BranchOrderDTO;
+}
+
 /**
  * Extrae el listado de ítems a ajustar devuelto por POST /api/orders (HTTP 409)
  * cuando el stock cambió o algún producto ya no alcanza.
@@ -100,5 +136,34 @@ export const cancelOrderRequest = async (
 ): Promise<CancelOrderResponse> => {
   const payload = motivo && motivo.trim().length > 0 ? { motivo: motivo.trim() } : {};
   const { data } = await http.post<CancelOrderResponse>(`/orders/${orderId}/cancel`, payload);
+  return data;
+};
+
+/**
+ * GET /api/orders/branch — pedidos de la sucursal del empleado ordenados por llegada.
+ */
+export const getBranchOrdersRequest = async (
+  estado?: EstadoPedido,
+): Promise<BranchOrdersResponse> => {
+  const { data } = await http.get<BranchOrdersResponse>('/orders/branch', {
+    params: estado ? { estado } : undefined,
+  });
+  return {
+    sucursal: data.sucursal ?? null,
+    pedidos: Array.isArray(data.pedidos) ? data.pedidos : [],
+  };
+};
+
+/**
+ * PATCH /api/orders/:id/status — avanza o cancela un pedido de la sucursal del empleado.
+ */
+export const updateOrderStatusRequest = async (
+  orderId: string,
+  payload: UpdateOrderStatusPayload,
+): Promise<UpdateOrderStatusResponse> => {
+  const { data } = await http.patch<UpdateOrderStatusResponse>(
+    `/orders/${orderId}/status`,
+    payload,
+  );
   return data;
 };

@@ -124,7 +124,7 @@ const tokenDe = (id: string, rol: Rol) =>
   signAuthToken({ sub: id, rol, tokenVersion: 0 }, false);
 
 const sendRequest = async (
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH',
   path: string,
   options?: { token?: string; body?: unknown },
 ) => {
@@ -551,5 +551,247 @@ describe('HU-22 · POST /api/orders/:id/cancel y vencimiento automático 48 h', 
     };
     expect(comprobante.estado).toBe(EstadoPedido.CANCELADO);
     expect(comprobante.motivoCancelacion).toBe(MOTIVO_CANCELACION_AUTO_48H);
+  });
+});
+
+describe('HU-17 · Gestión de pedidos por sucursal (Empleado)', () => {
+  it('rechaza acceso sin sesión (401), con rol CLIENTE (403) y empleado sin sucursal asignada (403)', async () => {
+    const sinSesion = await sendRequest('GET', '/api/orders/branch');
+    expect(sinSesion.status).toBe(401);
+
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_CLIENTE, Rol.CLIENTE));
+    const comoCliente = await sendRequest('GET', '/api/orders/branch', {
+      token: tokenDe(ID_CLIENTE, Rol.CLIENTE),
+    });
+    expect(comoCliente.status).toBe(403);
+
+    usuarioFindByIdMock.mockResolvedValueOnce({
+      ...usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO),
+      sucursalId: null,
+    });
+    const sinSucursal = await sendRequest('GET', '/api/orders/branch', {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+    });
+    expect(sinSucursal.status).toBe(403);
+  });
+
+  it('GET /api/orders/branch devuelve solo pedidos de la sucursal del empleado ordenados por llegada', async () => {
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    // 1ra llamada de Pedido.find es expireOverdueOrders({ sucursalId }) -> sin vencidos
+    const expiracionChain = chainLean([]);
+    const listadoChain = chainLean([
+      {
+        _id: ID_PEDIDO,
+        numero: 'PED-20261202-000001',
+        fecha: new Date('2026-12-02T09:00:00Z'),
+        estado: EstadoPedido.PENDIENTE,
+        clienteId: {
+          _id: ID_CLIENTE,
+          nombre: 'Cliente Demo',
+          correo: 'cliente@farmacia.local',
+          telefono: '7777-8888',
+        },
+        items: [
+          { productoId: ID_PROD_1, nombre: 'Acetaminofén', cantidad: 2, precioUnitario: 3.5, subtotal: 7 },
+        ],
+        total: 7,
+        fechaLimiteRetiro: null,
+        motivoCancelacion: null,
+      },
+    ]);
+    pedidoFindMock.mockReturnValueOnce(expiracionChain).mockReturnValueOnce(listadoChain);
+    sucursalFindOneMock.mockReturnValueOnce(chainLean(sucursalCentro));
+
+    const res = await sendRequest('GET', '/api/orders/branch', {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+    });
+
+    expect(res.status).toBe(200);
+    expect(pedidoFindMock).toHaveBeenNthCalledWith(2, { sucursalId: ID_SUCURSAL });
+    expect(listadoChain.sort).toHaveBeenCalledWith({ fecha: 1, _id: 1 });
+    const pedidos = res.body.pedidos as Array<{
+      numero: string;
+      transicionesPermitidas: EstadoPedido[];
+    }>;
+    expect(pedidos).toHaveLength(1);
+    expect(pedidos[0].numero).toBe('PED-20261202-000001');
+    expect(pedidos[0].transicionesPermitidas).toEqual([
+      EstadoPedido.EN_PREPARACION,
+      EstadoPedido.CANCELADO,
+    ]);
+  });
+
+  it('avanza PENDIENTE → EN_PREPARACION → LISTO_PARA_RETIRO (fija 48 h) → ENTREGADO (descuenta stock y reserva)', async () => {
+    const basePedido = {
+      _id: ID_PEDIDO,
+      numero: 'PED-20261202-FLUJO1',
+      fecha: new Date('2026-12-02T10:00:00Z'),
+      clienteId: { _id: ID_CLIENTE, nombre: 'Cliente Demo', correo: 'c@f.local', telefono: '7000' },
+      items: [
+        { productoId: ID_PROD_1, nombre: 'Acetaminofén', cantidad: 2, precioUnitario: 3.5, subtotal: 7 },
+      ],
+      total: 7,
+      fechaLimiteRetiro: null,
+      motivoCancelacion: null,
+    };
+
+    // 1) PENDIENTE → EN_PREPARACION
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(
+      chainLean({ ...basePedido, estado: EstadoPedido.PENDIENTE }),
+    );
+    pedidoFindOneAndUpdateMock.mockResolvedValueOnce({
+      ...basePedido,
+      estado: EstadoPedido.EN_PREPARACION,
+    });
+    const r1 = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.EN_PREPARACION },
+    });
+    expect(r1.status).toBe(200);
+    expect(existenciaUpdateOneMock).not.toHaveBeenCalled();
+
+    // 2) EN_PREPARACION → LISTO_PARA_RETIRO (debe asignar fechaLimiteRetiro ~48 h)
+    const antes = Date.now();
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(
+      chainLean({ ...basePedido, estado: EstadoPedido.EN_PREPARACION }),
+    );
+    pedidoFindOneAndUpdateMock.mockResolvedValueOnce({
+      ...basePedido,
+      estado: EstadoPedido.LISTO_PARA_RETIRO,
+    });
+    const r2 = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.LISTO_PARA_RETIRO },
+    });
+    expect(r2.status).toBe(200);
+    const p2 = r2.body.pedido as { estado: EstadoPedido; fechaLimiteRetiro: string };
+    expect(p2.estado).toBe(EstadoPedido.LISTO_PARA_RETIRO);
+    const horasLimite = (new Date(p2.fechaLimiteRetiro).getTime() - antes) / 3600_000;
+    expect(horasLimite).toBeGreaterThanOrEqual(47.9);
+    expect(horasLimite).toBeLessThanOrEqual(48.2);
+
+    // 3) LISTO_PARA_RETIRO → ENTREGADO (debe descontar cantidad y reservada en Existencia)
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(
+      chainLean({
+        ...basePedido,
+        estado: EstadoPedido.LISTO_PARA_RETIRO,
+        fechaLimiteRetiro: new Date(Date.now() + 24 * 3600_000),
+      }),
+    );
+    pedidoFindOneAndUpdateMock.mockResolvedValueOnce({
+      ...basePedido,
+      estado: EstadoPedido.ENTREGADO,
+    });
+    existenciaUpdateOneMock.mockResolvedValueOnce({ modifiedCount: 1 });
+    const r3 = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.ENTREGADO },
+    });
+    expect(r3.status).toBe(200);
+    expect(existenciaUpdateOneMock).toHaveBeenCalledTimes(1);
+    const pipelineArg = existenciaUpdateOneMock.mock.calls[0][1] as Array<{
+      $set: Record<string, unknown>;
+    }>;
+    expect(pipelineArg[0].$set).toHaveProperty('cantidad');
+    expect(pipelineArg[0].$set).toHaveProperty('reservada');
+  });
+
+  it('exige motivo obligatorio al cancelar y libera la reserva sin descontar stock físico', async () => {
+    const pedidoPrep = {
+      _id: ID_PEDIDO,
+      numero: 'PED-20261202-CANC01',
+      fecha: new Date(),
+      estado: EstadoPedido.EN_PREPARACION,
+      clienteId: { _id: ID_CLIENTE, nombre: 'Cliente Demo', correo: 'c@f.local', telefono: '7000' },
+      items: [
+        { productoId: ID_PROD_1, nombre: 'Acetaminofén', cantidad: 3, precioUnitario: 3.5, subtotal: 10.5 },
+      ],
+      total: 10.5,
+      fechaLimiteRetiro: null,
+      motivoCancelacion: null,
+    };
+
+    // Sin motivo -> 400
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(chainLean(pedidoPrep));
+    const sinMotivo = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.CANCELADO, motivoCancelacion: '   ' },
+    });
+    expect(sinMotivo.status).toBe(400);
+    expect(existenciaUpdateOneMock).not.toHaveBeenCalled();
+
+    // Con motivo válido -> 200 y libera solo reservada
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(chainLean(pedidoPrep));
+    pedidoFindOneAndUpdateMock.mockResolvedValueOnce({
+      ...pedidoPrep,
+      estado: EstadoPedido.CANCELADO,
+      motivoCancelacion: 'Cliente solicitó cancelar en sucursal',
+    });
+    existenciaUpdateOneMock.mockResolvedValueOnce({ modifiedCount: 1 });
+    const conMotivo = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: {
+        estado: EstadoPedido.CANCELADO,
+        motivoCancelacion: 'Cliente solicitó cancelar en sucursal',
+      },
+    });
+    expect(conMotivo.status).toBe(200);
+    expect(existenciaUpdateOneMock).toHaveBeenCalledTimes(1);
+    const pipelineArg = existenciaUpdateOneMock.mock.calls[0][1] as Array<{
+      $set: Record<string, unknown>;
+    }>;
+    expect(pipelineArg[0].$set).not.toHaveProperty('cantidad');
+    expect(pipelineArg[0].$set).toHaveProperty('reservada');
+  });
+
+  it.each([
+    [EstadoPedido.PENDIENTE, EstadoPedido.LISTO_PARA_RETIRO],
+    [EstadoPedido.PENDIENTE, EstadoPedido.ENTREGADO],
+    [EstadoPedido.EN_PREPARACION, EstadoPedido.ENTREGADO],
+    [EstadoPedido.LISTO_PARA_RETIRO, EstadoPedido.EN_PREPARACION],
+    [EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO],
+    [EstadoPedido.CANCELADO, EstadoPedido.PENDIENTE],
+  ])('rechaza transición inválida %s → %s con 400 sin alterar pedido ni inventario', async (desde, hacia) => {
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(
+      chainLean({
+        _id: ID_PEDIDO,
+        numero: 'PED-20261202-INV01',
+        fecha: new Date(),
+        estado: desde,
+        clienteId: null,
+        items: [{ productoId: ID_PROD_1, nombre: 'Acetaminofén', cantidad: 1, precioUnitario: 3.5, subtotal: 3.5 }],
+        total: 3.5,
+        fechaLimiteRetiro: desde === EstadoPedido.LISTO_PARA_RETIRO ? new Date(Date.now() + 3600_000) : null,
+        motivoCancelacion: null,
+      }),
+    );
+
+    const res = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: hacia, motivoCancelacion: 'Motivo de prueba válido' },
+    });
+
+    expect(res.status).toBe(400);
+    expect(pedidoFindOneAndUpdateMock).not.toHaveBeenCalled();
+    expect(existenciaUpdateOneMock).not.toHaveBeenCalled();
+  });
+
+  it('responde 404 si el pedido pertenece a otra sucursal', async () => {
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(chainLean(null));
+
+    const res = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.EN_PREPARACION },
+    });
+
+    expect(res.status).toBe(404);
+    expect(pedidoFindOneMock).toHaveBeenCalledWith({ _id: ID_PEDIDO, sucursalId: ID_SUCURSAL });
   });
 });

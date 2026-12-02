@@ -1,2 +1,86 @@
-// Llamadas HTTP de pedidos y notificaciones
-export {};
+// Llamadas HTTP de pedidos (HU-22 y comprobante HU-18)
+import axios from 'axios';
+import type { EstadoPedido, OrderItemDTO } from '../types';
+import { http } from './http';
+
+export interface OrderReceiptBranchDTO {
+  id: string;
+  nombre: string;
+  direccion: string;
+  municipio: string;
+  telefono: string;
+  horario: string;
+}
+
+export interface OrderReceiptDTO {
+  id: string;
+  numero: string;
+  fecha: string;
+  estado: EstadoPedido;
+  estadoTexto: string;
+  sucursal: OrderReceiptBranchDTO | null;
+  items: OrderItemDTO[];
+  total: number;
+  fechaLimiteRetiro: string | null;
+  motivoCancelacion: string | null;
+  plazoRetiroHoras: number;
+  avisoRetiro: string;
+  leyenda: string;
+}
+
+export interface OrderStockAdjustmentDTO {
+  productoId: string;
+  nombre: string;
+  solicitado: number;
+  disponible: number;
+  motivo: string;
+}
+
+export interface CreateOrderResponse {
+  message: string;
+  comprobante: OrderReceiptDTO;
+}
+
+export interface CancelOrderResponse {
+  message: string;
+  comprobante: OrderReceiptDTO;
+}
+
+/**
+ * Extrae el listado de ítems a ajustar devuelto por POST /api/orders (HTTP 409)
+ * cuando el stock cambió o algún producto ya no alcanza.
+ */
+export const extractOrderStockAdjustments = (error: unknown): OrderStockAdjustmentDTO[] => {
+  if (!axios.isAxiosError(error)) return [];
+  const data = error.response?.data as { itemsAjustar?: unknown } | undefined;
+  if (!data || !Array.isArray(data.itemsAjustar)) return [];
+  return data.itemsAjustar as OrderStockAdjustmentDTO[];
+};
+
+/**
+ * POST /api/orders — confirma el carrito, reserva stock y devuelve el comprobante.
+ */
+export const createOrderRequest = async (): Promise<CreateOrderResponse> => {
+  const { data } = await http.post<CreateOrderResponse>('/orders');
+  return data;
+};
+
+/**
+ * GET /api/orders/:id/receipt — obtiene el comprobante de un pedido propio.
+ */
+export const getOrderReceiptRequest = async (orderId: string): Promise<OrderReceiptDTO> => {
+  const { data } = await http.get<{ comprobante: OrderReceiptDTO }>(`/orders/${orderId}/receipt`);
+  return data.comprobante;
+};
+
+/**
+ * POST /api/orders/:id/cancel — cancela un pedido propio y libera la reserva.
+ */
+export const cancelOrderRequest = async (
+  orderId: string,
+  motivo?: string,
+): Promise<CancelOrderResponse> => {
+  const payload = motivo && motivo.trim().length > 0 ? { motivo: motivo.trim() } : {};
+  const { data } = await http.post<CancelOrderResponse>(`/orders/${orderId}/cancel`, payload);
+  return data;
+};

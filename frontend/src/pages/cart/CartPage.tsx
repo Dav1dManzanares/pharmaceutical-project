@@ -3,6 +3,11 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, MapPin, Minus, Plus, ShoppingBag, ShoppingCart, Trash2, } from 'lucide-react';
 import { getCartRequest, removeCartItemRequest, revalidateCartRequest, updateCartItemRequest, } from '../../api/cart.api';
 import { getApiErrorMessage } from '../../api/http';
+import {
+  createOrderRequest,
+  extractOrderStockAdjustments,
+  type OrderStockAdjustmentDTO,
+} from '../../api/orders.api';
 import { useBranch } from '../../context/BranchContext';
 import type { CartDTO, CartItemDTO } from '../../types';
 
@@ -27,7 +32,8 @@ export const CartPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [stockAlert, setStockAlert] = useState<string | null>(null);
   const [branchNotice, setBranchNotice] = useState<string | null>(null);
-  const [confirmNotice, setConfirmNotice] = useState<boolean>(false);
+  const [confirming, setConfirming] = useState<boolean>(false);
+  const [orderAdjustments, setOrderAdjustments] = useState<OrderStockAdjustmentDTO[]>([]);
 
   const initialLoadDone = useRef<boolean>(false);
   const lastValidatedBranchId = useRef<string | null>(selectedBranch?.id ?? null);
@@ -74,7 +80,7 @@ export const CartPage = () => {
       setRevalidating(true);
       setError(null);
       setStockAlert(null);
-      setConfirmNotice(false);
+      setOrderAdjustments([]);
 
       try {
         const updatedCart = await revalidateCartRequest(selectedBranch.id);
@@ -156,10 +162,39 @@ export const CartPage = () => {
   const hasItemsToAdjust = itemsToAdjust.length > 0;
   const totalUnidades = items.reduce((acc, item) => acc + item.cantidad, 0);
 
-  const handleContinueToOrder = () => {
-    if (items.length === 0 || hasItemsToAdjust || !selectedBranch) return;
-    setConfirmNotice(true);
-    navigate('/pedidos/confirmar');
+  const hasActiveBranch = Boolean(selectedBranch?.id || cart?.sucursalId);
+
+  const handleConfirmOrder = async () => {
+    if (items.length === 0 || hasItemsToAdjust || !hasActiveBranch || confirming) return;
+
+    setConfirming(true);
+    setError(null);
+    setStockAlert(null);
+    setOrderAdjustments([]);
+
+    try {
+      const response = await createOrderRequest();
+      navigate(`/pedidos/${response.comprobante.id}/comprobante`, {
+        state: { comprobante: response.comprobante, justConfirmed: true },
+      });
+    } catch (err) {
+      const adjustments = extractOrderStockAdjustments(err);
+      if (adjustments.length > 0) {
+        setOrderAdjustments(adjustments);
+        try {
+          const refreshedCart = await getCartRequest();
+          setCart(refreshedCart);
+        } catch {
+          // Mantener el mensaje de ajuste aunque falle la recarga del carrito
+        }
+      } else {
+        setError(
+          getApiErrorMessage(err, 'No se pudo confirmar tu pedido. Intenta nuevamente.'),
+        );
+      }
+    } finally {
+      setConfirming(false);
+    }
   };
 
   return (
@@ -242,6 +277,23 @@ export const CartPage = () => {
             <strong>Ajuste requerido por disponibilidad:</strong> Uno o más productos superan el
             stock disponible en la sucursal actual. Ajusta sus cantidades o elimínalos antes de
             continuar con tu pedido.
+          </div>
+        </div>
+      )}
+
+      {orderAdjustments.length > 0 && (
+        <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+          <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <strong>No se pudo confirmar el pedido. Ajusta los siguientes productos:</strong>
+            <ul style={{ margin: '8px 0 0', paddingLeft: 18, display: 'grid', gap: 4 }}>
+              {orderAdjustments.map((adj) => (
+                <li key={adj.productoId}>
+                  <strong>{adj.nombre}:</strong> solicitaste {adj.solicitado}, disponible:{' '}
+                  {adj.disponible} ({adj.motivo})
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
@@ -468,24 +520,19 @@ export const CartPage = () => {
             <button
               type="button"
               className="btn btn-block"
-              onClick={handleContinueToOrder}
+              onClick={() => void handleConfirmOrder()}
               disabled={
                 items.length === 0 ||
                 hasItemsToAdjust ||
-                !selectedBranch ||
+                !hasActiveBranch ||
                 revalidating ||
+                confirming ||
                 updatingProductId !== null
               }
             >
-              <span>Continuar a confirmar pedido</span>
+              <span>{confirming ? 'Confirmando pedido...' : 'Confirmar pedido'}</span>
               <ArrowRight size={16} />
             </button>
-
-            {confirmNotice && (
-              <p style={{ fontSize: 12, color: 'var(--muted)', marginTop: 10 }}>
-                Redirigiendo a confirmación de pedido (HU-22)...
-              </p>
-            )}
           </aside>
         </div>
       )}

@@ -33,6 +33,14 @@ const orderParamsSchema = z.object({
     .regex(/^[a-f\d]{24}$/i, 'Pedido no válido.'),
 });
 
+const cancelOrderBodySchema = z.object({
+  motivo: z
+    .string()
+    .trim()
+    .max(250, 'El motivo de cancelación no puede superar los 250 caracteres.')
+    .optional(),
+});
+
 // HU-18: GET /api/orders/:id/receipt — comprobante de un pedido propio del cliente
 export const getReceipt = async (
   req: Request,
@@ -44,6 +52,48 @@ export const getReceipt = async (
     const { id } = orderParamsSchema.parse(req.params);
     const comprobante = await ordersService.getOrderReceipt(id, clienteId);
     res.status(200).json({ comprobante });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// HU-22: POST /api/orders — confirmar pedido desde carrito, reservar stock y generar comprobante
+export const createOrder = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const clienteId = clienteAutenticado(req);
+    const comprobante = await ordersService.createOrderFromCart(clienteId);
+    res.status(201).json({
+      message: 'Pedido confirmado correctamente.',
+      comprobante,
+    });
+  } catch (error) {
+    if (error instanceof ordersService.InsufficientStockError) {
+      res.status(error.statusCode).json({
+        message: error.message,
+        itemsAjustar: error.itemsAjustar,
+      });
+      return;
+    }
+    next(error);
+  }
+};
+
+// HU-22: POST /api/orders/:id/cancel — cancelar pedido propio y liberar reserva de stock
+export const cancelOrder = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const clienteId = clienteAutenticado(req);
+    const { id } = orderParamsSchema.parse(req.params);
+    const body = cancelOrderBodySchema.parse(req.body ?? {});
+    const resultado = await ordersService.cancelOrderByClient(id, clienteId, body.motivo);
+    res.status(200).json(resultado);
   } catch (error) {
     next(error);
   }

@@ -29,6 +29,22 @@ const resendSchema = z.object({
   correo: z.string().trim().email('Ingresa un correo electrónico válido.'),
 });
 
+const forgotPasswordSchema = z.object({
+  correo: z.string().trim().email('Ingresa un correo electrónico válido.'),
+});
+
+const resetPasswordSchema = z.object({
+  correo: z.string().trim().email('Ingresa un correo electrónico válido.'),
+  codigo: z
+    .string()
+    .trim()
+    .regex(
+      new RegExp(`^\\d{${BUSINESS_CONSTANTS.RECOVERY_CODE_LENGTH}}$`),
+      `Ingresa el código de ${BUSINESS_CONSTANTS.RECOVERY_CODE_LENGTH} dígitos.`,
+    ),
+  nuevaContrasena: passwordSchema,
+});
+
 export const register = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const data = registerSchema.parse(req.body);
@@ -90,6 +106,34 @@ export const me = async (req: Request, res: Response, next: NextFunction): Promi
   try {
     const user = await authService.getCurrentUser(req.user!.id);
     res.status(200).json({ user });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const forgotPassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { correo } = forgotPasswordSchema.parse(req.body);
+    const result = await authService.requestPasswordReset(correo);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const resetPassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const data = resetPasswordSchema.parse(req.body);
+    const result = await authService.resetPassword(data);
+    res.status(200).json(result);
   } catch (error) {
     next(error);
   }

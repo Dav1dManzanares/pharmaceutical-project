@@ -295,3 +295,117 @@ export const getCurrentUser = async (userId: string) => {
   }
   return toUserDTO(usuario);
 };
+
+// ---------------------------------------------------------------------------
+// HU-03: Recuperación y restablecimiento de contraseña
+// ---------------------------------------------------------------------------
+
+export const NEUTRAL_RECOVERY_MESSAGE =
+  'Si el correo está registrado, recibirás un código y un enlace de restablecimiento en los próximos minutos.';
+
+const PASSWORD_COMPLEXITY_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
+
+export const requestPasswordReset = async (correo: string) => {
+  const correoNormalizado = correo.trim().toLowerCase();
+  const usuario = await Usuario.findOne({ correo: correoNormalizado });
+
+  if (
+    !usuario ||
+    (usuario.estado !== EstadoCuenta.ACTIVA && usuario.estado !== EstadoCuenta.BLOQUEADA)
+  ) {
+    return { message: NEUTRAL_RECOVERY_MESSAGE };
+  }
+
+  await TokenVerificacion.updateMany(
+    { usuarioId: usuario._id, tipo: TipoToken.RECUPERACION, usado: false },
+    { $set: { usado: true } },
+  );
+
+  const codigo = crypto.randomInt(100000, 1000000).toString();
+  const expiraEn = new Date(Date.now() + BUSINESS_CONSTANTS.RECOVERY_CODE_MINUTES * 60 * 1000);
+
+  await TokenVerificacion.create({
+    usuarioId: usuario._id,
+    codigo,
+    tipo: TipoToken.RECUPERACION,
+    expiraEn,
+    usado: false,
+  });
+
+  const recoveryLink = `${env.frontendUrl}/recuperar-contrasena?correo=${encodeURIComponent(usuario.correo)}&codigo=${codigo}`;
+
+  await sendEmail({
+    to: usuario.correo,
+    subject: 'Código de recuperación de contraseña — Farmacia La Bendición',
+    text: [
+      `Hola ${usuario.nombre},`,
+      '',
+      'Recibimos una solicitud para restablecer tu contraseña en Farmacia La Bendición.',
+      `Tu código de 6 dígitos es: ${codigo}`,
+      '',
+      `También puedes abrir directamente este enlace: ${recoveryLink}`,
+      '',
+      `Este código tiene una vigencia de ${BUSINESS_CONSTANTS.RECOVERY_CODE_MINUTES} minutos y es de un solo uso.`,
+      'Si no solicitaste este cambio, puedes ignorar este mensaje.',
+    ].join('\n'),
+  });
+
+  return {
+    message: NEUTRAL_RECOVERY_MESSAGE,
+  };
+};
+
+export interface ResetPasswordInput {
+  correo: string;
+  codigo: string;
+  nuevaContrasena: string;
+}
+
+export const resetPassword = async (input: ResetPasswordInput) => {
+  if (!PASSWORD_COMPLEXITY_REGEX.test(input.nuevaContrasena)) {
+    throw new AppError(
+      `La contraseña debe tener al menos ${BUSINESS_CONSTANTS.PASSWORD_MIN_LENGTH} caracteres, una letra y un número.`,
+      400,
+    );
+  }
+
+  const correoNormalizado = input.correo.trim().toLowerCase();
+  const codigoLimpio = input.codigo.trim();
+
+  const usuario = await Usuario.findOne({ correo: correoNormalizado });
+  if (
+    !usuario ||
+    (usuario.estado !== EstadoCuenta.ACTIVA && usuario.estado !== EstadoCuenta.BLOQUEADA)
+  ) {
+    throw new AppError('El código de recuperación es inválido, ya fue utilizado o expiró.', 400);
+  }
+
+  const tokenDoc = await TokenVerificacion.findOne({
+    usuarioId: usuario._id,
+    codigo: codigoLimpio,
+    tipo: TipoToken.RECUPERACION,
+    usado: false,
+  });
+
+  if (!tokenDoc || tokenDoc.expiraEn.getTime() < Date.now()) {
+    throw new AppError('El código de recuperación es inválido, ya fue utilizado o expiró.', 400);
+  }
+
+  tokenDoc.usado = true;
+  await tokenDoc.save();
+
+  usuario.contrasenaHash = await bcrypt.hash(
+    input.nuevaContrasena,
+    BUSINESS_CONSTANTS.BCRYPT_SALT_ROUNDS,
+  );
+  usuario.estado = EstadoCuenta.ACTIVA;
+  usuario.intentosFallidos = 0;
+  usuario.bloqueadoHasta = null;
+  usuario.tokenVersion += 1;
+  await usuario.save();
+
+  return {
+    message:
+      'Contraseña restablecida correctamente. Ya puedes iniciar sesión con tu nueva contraseña.',
+  };
+};

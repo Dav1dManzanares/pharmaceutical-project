@@ -10,5 +10,7 @@ router.post('/resend-verification', authController.resendVerification);
 router.post('/login', authController.login);
 router.post('/logout', requireAuth, authController.logout);
 router.get('/me', requireAuth, authController.me);
+router.post('/forgot-password', authController.forgotPassword);
+router.post('/reset-password', authController.resetPassword);
 
 export default router;

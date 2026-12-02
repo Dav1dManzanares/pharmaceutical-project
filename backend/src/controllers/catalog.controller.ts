@@ -1,2 +1,194 @@
 // Controlador HTTP de catálogo, sucursales, detalle y favoritos (HU-04 a HU-15)
-export {};
+import type { NextFunction, Request, Response } from 'express';
+import { z } from 'zod';
+import * as catalogService from '../services/catalog.service.js';
+
+// HU-04: GET /api/catalog/branches — consulta pública de sucursales activas
+export const getBranches = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const sucursales = await catalogService.listBranches();
+    res.status(200).json({ sucursales });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// HU-07: GET /api/catalog/categories — árbol público de categorías y subcategorías activas
+export const getCategories = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const categorias = await catalogService.listCategories();
+    res.status(200).json({ categorias });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const searchSchema = z
+  .string({
+    required_error: 'Ingresa al menos 3 caracteres para buscar.',
+    invalid_type_error: 'La búsqueda debe ser un texto.',
+  })
+  .trim()
+  .min(
+    catalogService.LONGITUD_MINIMA_BUSQUEDA,
+    `La búsqueda requiere al menos ${catalogService.LONGITUD_MINIMA_BUSQUEDA} caracteres.`,
+  )
+  .max(
+    catalogService.LONGITUD_MAXIMA_BUSQUEDA,
+    `La búsqueda admite como máximo ${catalogService.LONGITUD_MAXIMA_BUSQUEDA} caracteres.`,
+  );
+
+const optionalPriceSchema = (etiqueta: string) =>
+  z
+    .string({ invalid_type_error: `${etiqueta} debe ser un número válido.` })
+    .trim()
+    .min(1, `${etiqueta} debe ser un número válido.`)
+    .transform((valor, ctx) => {
+      const numero = Number(valor);
+      if (!Number.isFinite(numero)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${etiqueta} debe ser un número válido.`,
+        });
+        return z.NEVER;
+      }
+      if (numero < 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${etiqueta} no puede ser negativo.`,
+        });
+        return z.NEVER;
+      }
+      return numero;
+    })
+    .optional();
+
+const productsQuerySchema = z
+  .object({
+    branchId: z
+      .string({
+        required_error: 'Selecciona una sucursal.',
+        invalid_type_error: 'Selecciona una sucursal válida.',
+      })
+      .trim()
+      .regex(/^[a-f\d]{24}$/i, 'Selecciona una sucursal válida.'),
+    onlyAvailable: z
+      .enum(['true', 'false'], { message: 'onlyAvailable debe ser true o false.' })
+      .optional()
+      .transform((valor) => valor === 'true'),
+    search: searchSchema.optional(),
+    categoryId: z
+      .string({ invalid_type_error: 'Selecciona una categoría válida.' })
+      .trim()
+      .regex(/^[a-f\d]{24}$/i, 'Selecciona una categoría válida.')
+      .optional(),
+    minPrice: optionalPriceSchema('El precio mínimo'),
+    maxPrice: optionalPriceSchema('El precio máximo'),
+    sort: z
+      .enum(['price_asc', 'price_desc'], {
+        message: 'El orden debe ser price_asc o price_desc.',
+      })
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.minPrice === undefined ||
+      data.maxPrice === undefined ||
+      data.minPrice <= data.maxPrice,
+    {
+      message: 'El precio mínimo no puede ser mayor que el precio máximo.',
+      path: ['minPrice'],
+    },
+  );
+
+// HU-05, HU-06, HU-07 y HU-10: GET /api/catalog/products
+// Catálogo con disponibilidad por sucursal, búsqueda, categoría, rango de precios y ordenamiento
+export const getProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { branchId, onlyAvailable, search, categoryId, minPrice, maxPrice, sort } =
+      productsQuerySchema.parse(req.query);
+    const filtros =
+      categoryId !== undefined ||
+      minPrice !== undefined ||
+      maxPrice !== undefined ||
+      sort !== undefined
+        ? { categoryId, minPrice, maxPrice, sort }
+        : undefined;
+    const resultado = await catalogService.listProductsByBranch(
+      branchId,
+      onlyAvailable,
+      search,
+      filtros,
+    );
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const suggestionsQuerySchema = z.object({
+  search: searchSchema,
+});
+
+// HU-06: GET /api/catalog/products/suggestions?search= — autocompletado (hasta 8 sugerencias)
+export const getSuggestions = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { search } = suggestionsQuerySchema.parse(req.query);
+    const sugerencias = await catalogService.suggestProducts(search);
+    res.status(200).json({ sugerencias });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const productDetailParamsSchema = z.object({
+  id: z
+    .string({
+      required_error: 'El identificador de producto es obligatorio.',
+      invalid_type_error: 'Identificador de producto inválido.',
+    })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, 'Identificador de producto inválido.'),
+});
+
+const productDetailQuerySchema = z.object({
+  branchId: z
+    .string({
+      required_error: 'Selecciona una sucursal.',
+      invalid_type_error: 'Selecciona una sucursal válida.',
+    })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, 'Selecciona una sucursal válida.'),
+});
+
+// HU-08 y HU-09: GET /api/catalog/products/:id?branchId= — ficha técnica completa + EventoConsulta
+export const getProductDetail = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { id } = productDetailParamsSchema.parse(req.params);
+    const { branchId } = productDetailQuerySchema.parse(req.query);
+    const producto = await catalogService.getProductDetailByBranch(id, branchId);
+    res.status(200).json({ producto });
+  } catch (error) {
+    next(error);
+  }
+};

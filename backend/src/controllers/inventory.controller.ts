@@ -1,2 +1,192 @@
-// Controlador HTTP de productos, inventario, alertas y promociones (HU-19, HU-21, HU-24, HU-25)
-export {};
+import type { NextFunction, Request, Response } from 'express';
+import { z } from 'zod';
+import * as inventoryService from '../services/inventory.service.js';
+import { CondicionVenta, EstadoProducto, TipoMovimiento } from '../types/enums.js';
+
+const imageUrlSchema = z
+  .string()
+  .trim()
+  .url('Cada imagen debe ser una URL válida (http:// o https://).')
+  .refine(
+    (value) => value.startsWith('http://') || value.startsWith('https://'),
+    'Cada imagen debe iniciar con http:// o https://.',
+  );
+
+const branchStockSchema = z.object({
+  sucursalId: z.string().trim().min(1, 'Debes indicar la sucursal.'),
+  cantidad: z.coerce
+    .number()
+    .int('La existencia debe ser un número entero.')
+    .min(0, 'La existencia no puede ser negativa.'),
+  umbralMinimo: z.coerce
+    .number()
+    .int('El umbral mínimo debe ser un número entero.')
+    .min(0, 'El umbral mínimo no puede ser negativo.'),
+});
+
+const productPayloadSchema = z.object({
+  nombre: z.string().trim().min(2, 'Ingresa el nombre del producto.'),
+  descripcion: z.string().trim().min(5, 'Ingresa una descripción clara del producto.'),
+  presentacion: z.string().trim().min(1, 'Ingresa la presentación o gramaje del producto.'),
+  componentesActivos: z.string().trim().min(2, 'Ingresa los componentes activos.'),
+  modoUso: z.string().trim().min(3, 'Ingresa el modo de uso.'),
+  contraindicaciones: z.string().trim().min(3, 'Ingresa las contraindicaciones.'),
+  precio: z.coerce.number().min(0.01, 'El precio debe ser mayor a 0.'),
+  condicionVenta: z.nativeEnum(CondicionVenta, {
+    errorMap: () => ({ message: 'Selecciona una condición de venta válida.' }),
+  }),
+  estado: z
+    .nativeEnum(EstadoProducto, {
+      errorMap: () => ({ message: 'Selecciona un estado de producto válido.' }),
+    })
+    .optional(),
+  categoriaId: z.string().trim().min(1, 'Selecciona una categoría.'),
+  imagenes: z.array(imageUrlSchema).max(6, 'Puedes agregar hasta 6 imágenes.').optional(),
+  existencias: z.array(branchStockSchema).optional(),
+});
+
+const productStatusSchema = z.object({
+  estado: z.nativeEnum(EstadoProducto, {
+    errorMap: () => ({ message: 'Selecciona un estado válido (BORRADOR, PUBLICADO o INACTIVO).' }),
+  }),
+});
+
+const stockMovementSchema = z
+  .object({
+    productoId: z.string().trim().min(1, 'Selecciona un producto.'),
+    tipo: z.nativeEnum(TipoMovimiento, {
+      errorMap: () => ({ message: 'Selecciona un tipo de movimiento válido (ENTRADA o AJUSTE).' }),
+    }),
+    cantidad: z.coerce.number().int('La cantidad debe ser un número entero.'),
+    motivo: z.string().trim().min(3, 'Ingresa el motivo del movimiento (mínimo 3 caracteres).'),
+  })
+  .superRefine((data, ctx) => {
+    if (data.tipo === TipoMovimiento.ENTRADA && data.cantidad <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['cantidad'],
+        message: 'En una entrada la cantidad debe ser mayor a 0.',
+      });
+    }
+    if (data.tipo === TipoMovimiento.AJUSTE && data.cantidad === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['cantidad'],
+        message: 'En un ajuste la cantidad debe ser distinta de 0 (positiva o negativa).',
+      });
+    }
+  });
+
+export const getProducts = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const result = await inventoryService.listInventoryProducts();
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createProduct = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const data = productPayloadSchema.parse(req.body);
+    const result = await inventoryService.createInventoryProduct(data, req.user!.id);
+    res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateProduct = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const id = String(req.params.id || '');
+    const data = productPayloadSchema.parse(req.body);
+    const result = await inventoryService.updateInventoryProduct(id, data);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateProductStatus = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const id = String(req.params.id || '');
+    const { estado } = productStatusSchema.parse(req.body);
+    const result = await inventoryService.updateInventoryProductStatus(id, estado);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getBranchStock = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const result = await inventoryService.listBranchStock(req.user!.sucursalId);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createStockMovement = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const data = stockMovementSchema.parse(req.body);
+    const result = await inventoryService.registerStockMovement(
+      data,
+      req.user!.id,
+      req.user!.sucursalId,
+    );
+    res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getBranchStockMovements = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const productoId =
+      typeof req.query.productoId === 'string' && req.query.productoId.trim()
+        ? req.query.productoId.trim()
+        : undefined;
+    const parsedLimit =
+      typeof req.query.limit === 'string' && !Number.isNaN(Number(req.query.limit))
+        ? Number(req.query.limit)
+        : 50;
+
+    const result = await inventoryService.listBranchStockMovements(
+      req.user!.sucursalId,
+      productoId,
+      parsedLimit,
+    );
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};

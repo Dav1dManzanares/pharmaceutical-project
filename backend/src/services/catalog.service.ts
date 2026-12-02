@@ -1,2 +1,543 @@
 // Servicio de negocio: consultas de catálogo, cercanía, relacionados, favoritos y EventoConsulta (HU-04 a HU-15)
-export {};
+import { AppError } from '../middlewares/error.middleware.js';
+import { Categoria } from '../models/Categoria.model.js';
+import { EventoConsulta } from '../models/EventoConsulta.model.js';
+import { Existencia } from '../models/Existencia.model.js';
+import { Producto } from '../models/Producto.model.js';
+import { Promocion } from '../models/Promocion.model.js';
+import { Sucursal } from '../models/Sucursal.model.js';
+import { EstadoProducto, type CondicionVenta } from '../types/enums.js';
+
+// ---------------------------------------------------------------------------
+// HU-04: Ubicación y horarios de sucursales
+// ---------------------------------------------------------------------------
+
+/** Zona horaria de las sucursales; se usa para decidir si están abiertas. */
+export const ZONA_HORARIA_SUCURSALES = 'America/El_Salvador';
+
+export interface BranchDTO {
+  id: string;
+  nombre: string;
+  direccion: string;
+  municipio: string;
+  telefono: string;
+  horario: string;
+  latitud: number | null;
+  longitud: number | null;
+  /** true = abierta, false = cerrada, null = el horario no se pudo interpretar. */
+  abierta: boolean | null;
+}
+
+/** Tramo de atención: días de la semana (0 = domingo … 6 = sábado) y minutos desde las 00:00. */
+export interface TramoHorario {
+  dias: number[];
+  apertura: number;
+  cierre: number;
+}
+
+const DIAS_SEMANA: Record<string, number> = {
+  domingo: 0,
+  lunes: 1,
+  martes: 2,
+  miercoles: 3,
+  jueves: 4,
+  viernes: 5,
+  sabado: 6,
+};
+
+const normalizarTexto = (texto: string): string =>
+  texto
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+const PATRON_HORA = /(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?/g;
+
+const aMinutos = (hora: string, minutos: string | undefined, meridiano: string): number => {
+  let h = Number(hora) % 12;
+  if (meridiano === 'p') h += 12;
+  return h * 60 + Number(minutos ?? 0);
+};
+
+const extraerDia = (palabra: string): number | undefined => {
+  const limpia = palabra.trim();
+  return DIAS_SEMANA[limpia] ?? DIAS_SEMANA[limpia.replace(/s$/, '')];
+};
+
+/**
+ * Interpreta la parte de días de un tramo: rangos («lunes a sábado») y listas
+ * («domingos y festivos», «sábado, domingo»). Los festivos se ignoran porque el
+ * sistema no tiene un calendario de días festivos.
+ */
+const interpretarDias = (texto: string): number[] => {
+  const dias = new Set<number>();
+  for (const parte of texto.split(/,|\sy\s/)) {
+    const rango = parte.split(/\sa\s/);
+    if (rango.length === 2) {
+      const inicio = extraerDia(rango[0]);
+      const fin = extraerDia(rango[1]);
+      if (inicio === undefined || fin === undefined) continue;
+      for (let d = inicio; ; d = (d + 1) % 7) {
+        dias.add(d);
+        if (d === fin) break;
+      }
+    } else {
+      const dia = extraerDia(parte);
+      if (dia !== undefined) dias.add(dia);
+    }
+  }
+  return [...dias].sort((a, b) => a - b);
+};
+
+/**
+ * Convierte el texto de horario de una sucursal en tramos.
+ * Formato esperado: «Lunes a Sábado 7:00 a. m. - 9:00 p. m. | Domingos y festivos 8:00 a. m. - 6:00 p. m.».
+ * Los tramos que no se pueden interpretar se descartan.
+ */
+export const parseHorario = (horario: string): TramoHorario[] => {
+  const tramos: TramoHorario[] = [];
+  for (const segmento of normalizarTexto(horario).split('|')) {
+    const horas = [...segmento.matchAll(PATRON_HORA)];
+    if (horas.length < 2 || horas[0].index === undefined) continue;
+
+    const dias = interpretarDias(segmento.slice(0, horas[0].index));
+    const apertura = aMinutos(horas[0][1], horas[0][2], horas[0][3]);
+    const cierre = aMinutos(horas[1][1], horas[1][2], horas[1][3]);
+    if (dias.length === 0 || cierre <= apertura) continue;
+
+    tramos.push({ dias, apertura, cierre });
+  }
+  return tramos;
+};
+
+/** Día de la semana y minutos transcurridos del día en la zona horaria de las sucursales. */
+const momentoLocal = (fecha: Date): { dia: number; minutos: number } => {
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: ZONA_HORARIA_SUCURSALES,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(fecha);
+  const valor = (tipo: string) => partes.find((p) => p.type === tipo)?.value ?? '';
+  const dia = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(valor('weekday'));
+  return { dia, minutos: Number(valor('hour')) * 60 + Number(valor('minute')) };
+};
+
+/**
+ * Indica si la sucursal está abierta en el momento dado según su horario registrado.
+ * Devuelve null si el horario no se puede interpretar, para no informar un estado falso.
+ */
+export const isBranchOpen = (horario: string, fecha: Date = new Date()): boolean | null => {
+  const tramos = parseHorario(horario);
+  if (tramos.length === 0) return null;
+  const { dia, minutos } = momentoLocal(fecha);
+  return tramos.some((t) => t.dias.includes(dia) && minutos >= t.apertura && minutos < t.cierre);
+};
+
+/**
+ * Lista las sucursales activas con sus datos de contacto, horario y estado Abierta/Cerrada.
+ * Se consulta la base de datos en cada llamada para reflejar los cambios del Administrador (HU-26).
+ */
+export const listBranches = async (fecha: Date = new Date()): Promise<BranchDTO[]> => {
+  const sucursales = await Sucursal.find({ activa: true })
+    .select('nombre direccion municipio telefono horario latitud longitud')
+    .sort({ nombre: 1 })
+    .lean();
+
+  return sucursales.map((s) => ({
+    id: String(s._id),
+    nombre: s.nombre,
+    direccion: s.direccion,
+    municipio: s.municipio,
+    telefono: s.telefono,
+    horario: s.horario,
+    latitud: s.latitud ?? null,
+    longitud: s.longitud ?? null,
+    abierta: isBranchOpen(s.horario, fecha),
+  }));
+};
+
+// ---------------------------------------------------------------------------
+// HU-05: Catálogo por sucursal
+// ---------------------------------------------------------------------------
+
+export type EstadoStock = 'Disponible' | 'Pocas unidades' | 'Agotado';
+
+export interface ProductoSucursalDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  precio: number;
+  condicionVenta: CondicionVenta;
+  categoriaId: string;
+  imagen: string | null;
+  disponible: number;
+  estadoStock: EstadoStock;
+}
+
+export interface CatalogoSucursalDTO {
+  sucursal: { id: string; nombre: string };
+  productos: ProductoSucursalDTO[];
+}
+
+/**
+ * RN-08: disponible = cantidad − reservada.
+ * «Agotado» cuando disponible = 0; «Pocas unidades» cuando disponible ≤ umbral mínimo.
+ * Se evalúa «Agotado» primero porque 0 también es menor o igual que el umbral.
+ */
+export const calcularEstadoStock = (
+  cantidad: number,
+  reservada: number,
+  umbralMinimo: number,
+): { disponible: number; estadoStock: EstadoStock } => {
+  const disponible = Math.max(0, cantidad - reservada);
+  if (disponible === 0) return { disponible, estadoStock: 'Agotado' };
+  if (disponible <= umbralMinimo) return { disponible, estadoStock: 'Pocas unidades' };
+  return { disponible, estadoStock: 'Disponible' };
+};
+
+// ---------------------------------------------------------------------------
+// HU-06: Búsqueda de medicamento por nombre o componente activo
+// ---------------------------------------------------------------------------
+
+export const LONGITUD_MINIMA_BUSQUEDA = 3;
+export const LONGITUD_MAXIMA_BUSQUEDA = 100;
+export const MAX_SUGERENCIAS = 8;
+
+/** Variantes con tilde (minúsculas y mayúsculas) de cada letra base. */
+const VARIANTES_LETRA: Record<string, string> = {
+  a: 'aáàäâÁÀÄÂ',
+  e: 'eéèëêÉÈËÊ',
+  i: 'iíìïîÍÌÏÎ',
+  o: 'oóòöôÓÒÖÔ',
+  u: 'uúùüûÚÙÜÛ',
+  n: 'nñÑ',
+};
+
+const escaparRegex = (caracter: string): string => caracter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Convierte el texto buscado en una expresión regular que acepta coincidencias parciales
+ * y no distingue mayúsculas ni tildes: «acetaminofen» encuentra «Acetaminofén».
+ * Los caracteres especiales se escapan para que el texto del usuario se busque literalmente.
+ */
+export const construirPatronBusqueda = (texto: string): RegExp => {
+  const patron = [...normalizarTexto(texto.trim())]
+    .map((c) => (VARIANTES_LETRA[c] ? `[${VARIANTES_LETRA[c]}]` : escaparRegex(c)))
+    .join('');
+  return new RegExp(patron, 'i');
+};
+
+/** Filtro de productos publicados; con búsqueda, coincide por nombre o componente activo. */
+const filtroProductosPublicados = (search?: string) => {
+  if (!search) return { estado: EstadoProducto.PUBLICADO };
+  const patron = construirPatronBusqueda(search);
+  return {
+    estado: EstadoProducto.PUBLICADO,
+    $or: [{ nombre: patron }, { componentesActivos: patron }],
+  };
+};
+
+export interface SugerenciaProductoDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  condicionVenta: CondicionVenta;
+}
+
+/** Sugerencias de autocompletado: hasta 8 productos publicados que coinciden con el texto. */
+export const suggestProducts = async (search: string): Promise<SugerenciaProductoDTO[]> => {
+  const productos = await Producto.find(filtroProductosPublicados(search))
+    .select('nombre presentacion condicionVenta')
+    .sort({ nombre: 1 })
+    .limit(MAX_SUGERENCIAS)
+    .lean();
+
+  return productos.map((p) => ({
+    id: String(p._id),
+    nombre: p.nombre,
+    presentacion: p.presentacion,
+    condicionVenta: p.condicionVenta,
+  }));
+};
+
+// ---------------------------------------------------------------------------
+// HU-07: Categorías y subcategorías del catálogo
+// ---------------------------------------------------------------------------
+
+export interface CategoryDTO {
+  id: string;
+  nombre: string;
+  categoriaPadreId: string | null;
+  subcategorias?: CategoryDTO[];
+}
+
+/**
+ * Devuelve las categorías activas organizadas como árbol (categorías raíz con sus subcategorías),
+ * ordenadas alfabéticamente por nombre.
+ */
+export const listCategories = async (): Promise<CategoryDTO[]> => {
+  const categorias = await Categoria.find({ activa: true })
+    .select('nombre categoriaPadreId')
+    .sort({ nombre: 1 })
+    .lean();
+
+  const subcategoriasPorPadre = new Map<string, CategoryDTO[]>();
+  const raices: CategoryDTO[] = [];
+
+  for (const cat of categorias) {
+    const id = String(cat._id);
+    const padreId = cat.categoriaPadreId ? String(cat.categoriaPadreId) : null;
+
+    if (padreId === null) {
+      raices.push({
+        id,
+        nombre: cat.nombre,
+        categoriaPadreId: null,
+        subcategorias: [],
+      });
+    } else {
+      const lista = subcategoriasPorPadre.get(padreId) ?? [];
+      lista.push({
+        id,
+        nombre: cat.nombre,
+        categoriaPadreId: padreId,
+      });
+      subcategoriasPorPadre.set(padreId, lista);
+    }
+  }
+
+  return raices.map((raiz) => ({
+    ...raiz,
+    subcategorias: subcategoriasPorPadre.get(raiz.id) ?? [],
+  }));
+};
+
+// ---------------------------------------------------------------------------
+// HU-10: Filtros de precio y ordenamiento
+// ---------------------------------------------------------------------------
+
+export type OrdenCatalogo = 'price_asc' | 'price_desc';
+
+export interface FiltrosCatalogo {
+  categoryId?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  sort?: OrdenCatalogo;
+}
+
+const construirOrdenCatalogo = (sort?: OrdenCatalogo): Record<string, 1 | -1> => {
+  if (sort === 'price_asc') return { precio: 1, nombre: 1 };
+  if (sort === 'price_desc') return { precio: -1, nombre: 1 };
+  return { nombre: 1 };
+};
+
+/**
+ * Lista los productos publicados con su disponibilidad en la sucursal indicada.
+ * La disponibilidad se calcula en cada consulta con las existencias vigentes.
+ * Un producto sin existencia registrada en la sucursal se muestra como «Agotado».
+ * Con onlyAvailable = true se ocultan los productos agotados.
+ * Con search (HU-06) se filtran por nombre comercial o componente activo.
+ * Con filtros opcionales se soportan categoría/subcategoría (HU-07), rango de precios y ordenamiento (HU-10).
+ */
+export const listProductsByBranch = async (
+  branchId: string,
+  onlyAvailable = false,
+  search?: string,
+  filtros?: FiltrosCatalogo,
+): Promise<CatalogoSucursalDTO> => {
+  const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+  if (!sucursal) {
+    throw new AppError('Sucursal no encontrada.', 404);
+  }
+
+  if (
+    filtros?.minPrice !== undefined &&
+    filtros?.maxPrice !== undefined &&
+    filtros.minPrice > filtros.maxPrice
+  ) {
+    throw new AppError('El precio mínimo no puede ser mayor que el precio máximo.', 400);
+  }
+
+  const queryProductos: Record<string, unknown> = { ...filtroProductosPublicados(search) };
+
+  if (filtros?.categoryId) {
+    const categoria = await Categoria.findOne({ _id: filtros.categoryId, activa: true })
+      .select('_id')
+      .lean();
+    if (!categoria) {
+      throw new AppError('Categoría no encontrada.', 404);
+    }
+
+    const subcategorias = await Categoria.find({
+      categoriaPadreId: filtros.categoryId,
+      activa: true,
+    })
+      .select('_id')
+      .lean();
+
+    const categoriasIds = [filtros.categoryId, ...subcategorias.map((sub) => String(sub._id))];
+    queryProductos.categoriaId = { $in: categoriasIds };
+  }
+
+  if (filtros?.minPrice !== undefined || filtros?.maxPrice !== undefined) {
+    const rangoPrecio: Record<string, number> = {};
+    if (filtros.minPrice !== undefined) rangoPrecio.$gte = filtros.minPrice;
+    if (filtros.maxPrice !== undefined) rangoPrecio.$lte = filtros.maxPrice;
+    queryProductos.precio = rangoPrecio;
+  }
+
+  const productos = await Producto.find(queryProductos)
+    .select('nombre presentacion precio condicionVenta categoriaId imagenes')
+    .sort(construirOrdenCatalogo(filtros?.sort))
+    .lean();
+
+  const existencias = await Existencia.find({
+    sucursalId: branchId,
+    productoId: { $in: productos.map((p) => p._id) },
+  })
+    .select('productoId cantidad reservada umbralMinimo')
+    .lean();
+
+  const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
+
+  const catalogo = productos.map((p): ProductoSucursalDTO => {
+    const existencia = existenciaPorProducto.get(String(p._id));
+    const { disponible, estadoStock } = existencia
+      ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+      : { disponible: 0, estadoStock: 'Agotado' as const };
+
+    return {
+      id: String(p._id),
+      nombre: p.nombre,
+      presentacion: p.presentacion,
+      precio: p.precio,
+      condicionVenta: p.condicionVenta,
+      categoriaId: String(p.categoriaId),
+      imagen: p.imagenes?.[0] ?? null,
+      disponible,
+      estadoStock,
+    };
+  });
+
+  return {
+    sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
+    productos: onlyAvailable ? catalogo.filter((p) => p.estadoStock !== 'Agotado') : catalogo,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-08 y HU-09: Detalle completo del producto + EventoConsulta
+// ---------------------------------------------------------------------------
+
+export interface ProductoDetalleDTO {
+  id: string;
+  nombre: string;
+  descripcion: string;
+  presentacion: string;
+  componentesActivos: string;
+  modoUso: string;
+  contraindicaciones: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  precioVigente: number;
+  condicionVenta: CondicionVenta;
+  estado: EstadoProducto;
+  imagenes: string[];
+  disponible: number;
+  estadoStock: EstadoStock;
+}
+
+/**
+ * Devuelve la ficha técnica completa de un producto publicado junto con su precio vigente,
+ * condición de venta (HU-09) y disponibilidad en la sucursal indicada, registrando
+ * automáticamente un EventoConsulta (HU-08) para alimentar el reporte Top 10 (HU-20).
+ */
+export const getProductDetailByBranch = async (
+  productId: string,
+  branchId: string,
+): Promise<ProductoDetalleDTO> => {
+  const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+  if (!sucursal) {
+    throw new AppError('Sucursal no encontrada.', 404);
+  }
+
+  const producto = await Producto.findOne({
+    _id: productId,
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select(
+      'nombre descripcion presentacion componentesActivos modoUso contraindicaciones precio condicionVenta estado categoriaId imagenes',
+    )
+    .lean();
+
+  if (!producto) {
+    throw new AppError('Producto no encontrado.', 404);
+  }
+
+  const ahora = new Date();
+  const [categoria, existencia, promociones] = await Promise.all([
+    Categoria.findById(producto.categoriaId).select('nombre').lean(),
+    Existencia.findOne({ productoId: producto._id, sucursalId: branchId })
+      .select('cantidad reservada umbralMinimo')
+      .lean(),
+    Promocion.find({
+      productoId: producto._id,
+      activa: true,
+      fechaInicio: { $lte: ahora },
+      fechaFin: { $gte: ahora },
+    })
+      .select('precioPromocional')
+      .lean(),
+  ]);
+
+  const { disponible, estadoStock } = existencia
+    ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+    : { disponible: 0, estadoStock: 'Agotado' as const };
+
+  let mejorPromo: number | null = null;
+  for (const promo of promociones) {
+    if (promo.precioPromocional < producto.precio) {
+      if (mejorPromo === null || promo.precioPromocional < mejorPromo) {
+        mejorPromo = promo.precioPromocional;
+      }
+    }
+  }
+
+  const precioPromocional = mejorPromo !== null ? Math.round(mejorPromo * 100) / 100 : null;
+  const porcentajeDescuento =
+    precioPromocional !== null
+      ? Math.round(((producto.precio - precioPromocional) / producto.precio) * 100)
+      : null;
+
+  await EventoConsulta.create({
+    productoId: producto._id,
+    sucursalId: sucursal._id,
+    fechaHora: ahora,
+  });
+
+  return {
+    id: String(producto._id),
+    nombre: producto.nombre,
+    descripcion: producto.descripcion,
+    presentacion: producto.presentacion,
+    componentesActivos: producto.componentesActivos,
+    modoUso: producto.modoUso,
+    contraindicaciones: producto.contraindicaciones,
+    categoriaId: String(producto.categoriaId),
+    categoriaNombre: categoria?.nombre ?? 'Sin categoría',
+    precioRegular: producto.precio,
+    precioPromocional,
+    porcentajeDescuento,
+    precioVigente: precioPromocional ?? producto.precio,
+    condicionVenta: producto.condicionVenta,
+    estado: producto.estado,
+    imagenes: producto.imagenes ?? [],
+    disponible,
+    estadoStock,
+  };
+};

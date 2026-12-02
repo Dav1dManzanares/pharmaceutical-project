@@ -1,13 +1,22 @@
-// Pruebas funcionales de catálogo: HU-04 (sucursales), HU-05 (catálogo por sucursal) y HU-06 (búsqueda) (Vitest)
+// Pruebas funcionales de catálogo: HU-04, HU-05, HU-06, HU-07 y HU-10 (Vitest)
 // npx vitest run tests/catalog.test.ts
 import type { AddressInfo } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { findMock, findOneMock, productoFindMock, existenciaFindMock } = vi.hoisted(() => ({
+const {
+  findMock,
+  findOneMock,
+  productoFindMock,
+  existenciaFindMock,
+  categoriaFindMock,
+  categoriaFindOneMock,
+} = vi.hoisted(() => ({
   findMock: vi.fn(),
   findOneMock: vi.fn(),
   productoFindMock: vi.fn(),
   existenciaFindMock: vi.fn(),
+  categoriaFindMock: vi.fn(),
+  categoriaFindOneMock: vi.fn(),
 }));
 
 vi.mock('../src/models/Sucursal.model.js', () => ({
@@ -22,6 +31,10 @@ vi.mock('../src/models/Existencia.model.js', () => ({
   Existencia: { find: existenciaFindMock },
 }));
 
+vi.mock('../src/models/Categoria.model.js', () => ({
+  Categoria: { find: categoriaFindMock, findOne: categoriaFindOneMock },
+}));
+
 import app from '../src/app.js';
 import { AppError } from '../src/middlewares/error.middleware.js';
 import {
@@ -29,6 +42,7 @@ import {
   construirPatronBusqueda,
   isBranchOpen,
   listBranches,
+  listCategories,
   listProductsByBranch,
   parseHorario,
   suggestProducts,
@@ -68,6 +82,8 @@ beforeEach(() => {
   findOneMock.mockReset();
   productoFindMock.mockReset();
   existenciaFindMock.mockReset();
+  categoriaFindMock.mockReset();
+  categoriaFindOneMock.mockReset();
 });
 
 /** Simula una consulta encadenable de Mongoose (.select().sort().limit().lean()) que resuelve con el resultado dado. */
@@ -603,5 +619,176 @@ describe('HU-06 · Criterio 5: sin coincidencias se devuelve una lista vacía', 
 
     expect(status).toBe(200);
     expect(cuerpo.sugerencias).toEqual([]);
+  });
+});
+
+// ===========================================================================
+// HU-07: Categorías y subcategorías
+// ===========================================================================
+
+const ID_CAT_ANALGESICOS = '6b0e7441d09e1708b7e8c001';
+const ID_SUB_ADULTOS = '6b0e7441d09e1708b7e8c002';
+const ID_SUB_INFANTIL = '6b0e7441d09e1708b7e8c003';
+const ID_CAT_PERSONAL = '6b0e7441d09e1708b7e8c004';
+
+describe('HU-07 · Árbol de categorías y filtro categoryId', () => {
+  it('GET /api/catalog/categories devuelve categorías activas con sus subcategorías anidadas', async () => {
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([
+        { _id: ID_SUB_ADULTOS, nombre: 'Adultos', categoriaPadreId: ID_CAT_ANALGESICOS },
+        { _id: ID_CAT_ANALGESICOS, nombre: 'Analgésicos', categoriaPadreId: null },
+        { _id: ID_CAT_PERSONAL, nombre: 'Cuidado Personal', categoriaPadreId: null },
+        { _id: ID_SUB_INFANTIL, nombre: 'Infantil', categoriaPadreId: ID_CAT_ANALGESICOS },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedir('/api/catalog/categories');
+
+    expect(status).toBe(200);
+    expect(categoriaFindMock).toHaveBeenCalledWith({ activa: true });
+    expect(cuerpo.categorias).toEqual([
+      {
+        id: ID_CAT_ANALGESICOS,
+        nombre: 'Analgésicos',
+        categoriaPadreId: null,
+        subcategorias: [
+          { id: ID_SUB_ADULTOS, nombre: 'Adultos', categoriaPadreId: ID_CAT_ANALGESICOS },
+          { id: ID_SUB_INFANTIL, nombre: 'Infantil', categoriaPadreId: ID_CAT_ANALGESICOS },
+        ],
+      },
+      {
+        id: ID_CAT_PERSONAL,
+        nombre: 'Cuidado Personal',
+        categoriaPadreId: null,
+        subcategorias: [],
+      },
+    ]);
+  });
+
+  it('listCategories omite subcategorías huérfanas cuyo padre esté inactivo', async () => {
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([
+        { _id: ID_SUB_ADULTOS, nombre: 'Adultos', categoriaPadreId: ID_CAT_ANALGESICOS },
+        { _id: ID_CAT_PERSONAL, nombre: 'Cuidado Personal', categoriaPadreId: null },
+      ]),
+    );
+
+    const resultado = await listCategories();
+
+    expect(resultado).toEqual([
+      {
+        id: ID_CAT_PERSONAL,
+        nombre: 'Cuidado Personal',
+        categoriaPadreId: null,
+        subcategorias: [],
+      },
+    ]);
+  });
+
+  it('GET /api/catalog/products con categoryId padre incluye sus subcategorías activas', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    categoriaFindOneMock.mockReturnValueOnce(consulta({ _id: ID_CAT_ANALGESICOS }));
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([{ _id: ID_SUB_ADULTOS }, { _id: ID_SUB_INFANTIL }]),
+    );
+    productoFindMock.mockReturnValueOnce(consulta([]));
+    existenciaFindMock.mockReturnValueOnce(consulta([]));
+
+    const { status } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&categoryId=${ID_CAT_ANALGESICOS}`,
+    );
+
+    expect(status).toBe(200);
+    expect(productoFindMock).toHaveBeenCalledWith({
+      estado: EstadoProducto.PUBLICADO,
+      categoriaId: { $in: [ID_CAT_ANALGESICOS, ID_SUB_ADULTOS, ID_SUB_INFANTIL] },
+    });
+  });
+
+  it('GET /api/catalog/products rechaza categoryId con formato inválido (400)', async () => {
+    const { status } = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}&categoryId=no-valido`);
+    expect(status).toBe(400);
+  });
+
+  it('GET /api/catalog/products responde 404 si la categoría no existe o está inactiva', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    categoriaFindOneMock.mockReturnValueOnce(consulta(null));
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&categoryId=${ID_CAT_ANALGESICOS}`,
+    );
+
+    expect(status).toBe(404);
+    expect(cuerpo.message).toBe('Categoría no encontrada.');
+  });
+});
+
+// ===========================================================================
+// HU-10: Filtro por rango de precios y ordenamiento
+// ===========================================================================
+
+describe('HU-10 · Rango de precios y ordenamiento en catálogo', () => {
+  it('filtra por minPrice y maxPrice y ordena ascendente con sort=price_asc', async () => {
+    const prodQuery = consulta([]);
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    productoFindMock.mockReturnValueOnce(prodQuery);
+    existenciaFindMock.mockReturnValueOnce(consulta([]));
+
+    const { status } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=3&maxPrice=8.5&sort=price_asc`,
+    );
+
+    expect(status).toBe(200);
+    expect(productoFindMock).toHaveBeenCalledWith({
+      estado: EstadoProducto.PUBLICADO,
+      precio: { $gte: 3, $lte: 8.5 },
+    });
+    expect(prodQuery.sort).toHaveBeenCalledWith({ precio: 1, nombre: 1 });
+  });
+
+  it('ordena descendente con sort=price_desc y soporta solo minPrice', async () => {
+    const prodQuery = consulta([]);
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    productoFindMock.mockReturnValueOnce(prodQuery);
+    existenciaFindMock.mockReturnValueOnce(consulta([]));
+
+    const { status } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=5&sort=price_desc`,
+    );
+
+    expect(status).toBe(200);
+    expect(productoFindMock).toHaveBeenCalledWith({
+      estado: EstadoProducto.PUBLICADO,
+      precio: { $gte: 5 },
+    });
+    expect(prodQuery.sort).toHaveBeenCalledWith({ precio: -1, nombre: 1 });
+  });
+
+  it('rechaza con 400 cuando minPrice > maxPrice', async () => {
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=10&maxPrice=5`,
+    );
+
+    expect(status).toBe(400);
+    expect(cuerpo.message).toBe('Datos de entrada inválidos.');
+    expect(productoFindMock).not.toHaveBeenCalled();
+  });
+
+  it('rechaza con 400 precios negativos, texto no numérico o sort inválido', async () => {
+    const neg = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}&minPrice=-1`);
+    const nan = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}&maxPrice=caro`);
+    const badSort = await pedir(`/api/catalog/products?branchId=${ID_CENTRO}&sort=random`);
+
+    expect(neg.status).toBe(400);
+    expect(nan.status).toBe(400);
+    expect(badSort.status).toBe(400);
+  });
+
+  it('listProductsByBranch también rechaza minPrice > maxPrice con AppError(400)', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+
+    await expect(
+      listProductsByBranch(ID_CENTRO, false, undefined, { minPrice: 20, maxPrice: 10 }),
+    ).rejects.toThrow(AppError);
   });
 });

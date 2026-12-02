@@ -7,10 +7,13 @@ const router = Router();
 // HU-04: ubicación y horarios de sucursales (no requiere iniciar sesión)
 router.get('/branches', catalogController.getBranches);
 
+// HU-07: árbol de categorías y subcategorías activas (no requiere iniciar sesión)
+router.get('/categories', catalogController.getCategories);
+
 // HU-06: sugerencias de búsqueda (se declara antes de /products para que no la capture otra ruta)
 router.get('/products/suggestions', catalogController.getSuggestions);
 
-// HU-05 y HU-06: catálogo con disponibilidad por sucursal y búsqueda opcional (no requiere iniciar sesión)
+// HU-05, HU-06, HU-07 y HU-10: catálogo por sucursal con búsqueda, categoría, rango de precios y ordenamiento
 router.get('/products', catalogController.getProducts);
 
 export default router;

@@ -1,5 +1,6 @@
 // Servicio de negocio: consultas de catálogo, cercanía, relacionados, favoritos y EventoConsulta (HU-04 a HU-15)
 import { AppError } from '../middlewares/error.middleware.js';
+import { Categoria } from '../models/Categoria.model.js';
 import { Existencia } from '../models/Existencia.model.js';
 import { Producto } from '../models/Producto.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
@@ -259,26 +260,135 @@ export const suggestProducts = async (search: string): Promise<SugerenciaProduct
   }));
 };
 
+// ---------------------------------------------------------------------------
+// HU-07: Categorías y subcategorías del catálogo
+// ---------------------------------------------------------------------------
+
+export interface CategoryDTO {
+  id: string;
+  nombre: string;
+  categoriaPadreId: string | null;
+  subcategorias?: CategoryDTO[];
+}
+
+/**
+ * Devuelve las categorías activas organizadas como árbol (categorías raíz con sus subcategorías),
+ * ordenadas alfabéticamente por nombre.
+ */
+export const listCategories = async (): Promise<CategoryDTO[]> => {
+  const categorias = await Categoria.find({ activa: true })
+    .select('nombre categoriaPadreId')
+    .sort({ nombre: 1 })
+    .lean();
+
+  const subcategoriasPorPadre = new Map<string, CategoryDTO[]>();
+  const raices: CategoryDTO[] = [];
+
+  for (const cat of categorias) {
+    const id = String(cat._id);
+    const padreId = cat.categoriaPadreId ? String(cat.categoriaPadreId) : null;
+
+    if (padreId === null) {
+      raices.push({
+        id,
+        nombre: cat.nombre,
+        categoriaPadreId: null,
+        subcategorias: [],
+      });
+    } else {
+      const lista = subcategoriasPorPadre.get(padreId) ?? [];
+      lista.push({
+        id,
+        nombre: cat.nombre,
+        categoriaPadreId: padreId,
+      });
+      subcategoriasPorPadre.set(padreId, lista);
+    }
+  }
+
+  return raices.map((raiz) => ({
+    ...raiz,
+    subcategorias: subcategoriasPorPadre.get(raiz.id) ?? [],
+  }));
+};
+
+// ---------------------------------------------------------------------------
+// HU-10: Filtros de precio y ordenamiento
+// ---------------------------------------------------------------------------
+
+export type OrdenCatalogo = 'price_asc' | 'price_desc';
+
+export interface FiltrosCatalogo {
+  categoryId?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  sort?: OrdenCatalogo;
+}
+
+const construirOrdenCatalogo = (sort?: OrdenCatalogo): Record<string, 1 | -1> => {
+  if (sort === 'price_asc') return { precio: 1, nombre: 1 };
+  if (sort === 'price_desc') return { precio: -1, nombre: 1 };
+  return { nombre: 1 };
+};
+
 /**
  * Lista los productos publicados con su disponibilidad en la sucursal indicada.
  * La disponibilidad se calcula en cada consulta con las existencias vigentes.
  * Un producto sin existencia registrada en la sucursal se muestra como «Agotado».
  * Con onlyAvailable = true se ocultan los productos agotados.
  * Con search (HU-06) se filtran por nombre comercial o componente activo.
+ * Con filtros opcionales se soportan categoría/subcategoría (HU-07), rango de precios y ordenamiento (HU-10).
  */
 export const listProductsByBranch = async (
   branchId: string,
   onlyAvailable = false,
   search?: string,
+  filtros?: FiltrosCatalogo,
 ): Promise<CatalogoSucursalDTO> => {
   const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
   if (!sucursal) {
     throw new AppError('Sucursal no encontrada.', 404);
   }
 
-  const productos = await Producto.find(filtroProductosPublicados(search))
+  if (
+    filtros?.minPrice !== undefined &&
+    filtros?.maxPrice !== undefined &&
+    filtros.minPrice > filtros.maxPrice
+  ) {
+    throw new AppError('El precio mínimo no puede ser mayor que el precio máximo.', 400);
+  }
+
+  const queryProductos: Record<string, unknown> = { ...filtroProductosPublicados(search) };
+
+  if (filtros?.categoryId) {
+    const categoria = await Categoria.findOne({ _id: filtros.categoryId, activa: true })
+      .select('_id')
+      .lean();
+    if (!categoria) {
+      throw new AppError('Categoría no encontrada.', 404);
+    }
+
+    const subcategorias = await Categoria.find({
+      categoriaPadreId: filtros.categoryId,
+      activa: true,
+    })
+      .select('_id')
+      .lean();
+
+    const categoriasIds = [filtros.categoryId, ...subcategorias.map((sub) => String(sub._id))];
+    queryProductos.categoriaId = { $in: categoriasIds };
+  }
+
+  if (filtros?.minPrice !== undefined || filtros?.maxPrice !== undefined) {
+    const rangoPrecio: Record<string, number> = {};
+    if (filtros.minPrice !== undefined) rangoPrecio.$gte = filtros.minPrice;
+    if (filtros.maxPrice !== undefined) rangoPrecio.$lte = filtros.maxPrice;
+    queryProductos.precio = rangoPrecio;
+  }
+
+  const productos = await Producto.find(queryProductos)
     .select('nombre presentacion precio condicionVenta categoriaId imagenes')
-    .sort({ nombre: 1 })
+    .sort(construirOrdenCatalogo(filtros?.sort))
     .lean();
 
   const existencias = await Existencia.find({

@@ -17,6 +17,20 @@ export const getBranches = async (
   }
 };
 
+// HU-07: GET /api/catalog/categories — árbol público de categorías y subcategorías activas
+export const getCategories = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const categorias = await catalogService.listCategories();
+    res.status(200).json({ categorias });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const searchSchema = z
   .string({
     required_error: 'Ingresa al menos 3 caracteres para buscar.',
@@ -32,31 +46,92 @@ const searchSchema = z
     `La búsqueda admite como máximo ${catalogService.LONGITUD_MAXIMA_BUSQUEDA} caracteres.`,
   );
 
-const productsQuerySchema = z.object({
-  branchId: z
-    .string({
-      required_error: 'Selecciona una sucursal.',
-      invalid_type_error: 'Selecciona una sucursal válida.',
-    })
+const optionalPriceSchema = (etiqueta: string) =>
+  z
+    .string({ invalid_type_error: `${etiqueta} debe ser un número válido.` })
     .trim()
-    .regex(/^[a-f\d]{24}$/i, 'Selecciona una sucursal válida.'),
-  onlyAvailable: z
-    .enum(['true', 'false'], { message: 'onlyAvailable debe ser true o false.' })
-    .optional()
-    .transform((valor) => valor === 'true'),
-  search: searchSchema.optional(),
-});
+    .min(1, `${etiqueta} debe ser un número válido.`)
+    .transform((valor, ctx) => {
+      const numero = Number(valor);
+      if (!Number.isFinite(numero)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${etiqueta} debe ser un número válido.`,
+        });
+        return z.NEVER;
+      }
+      if (numero < 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${etiqueta} no puede ser negativo.`,
+        });
+        return z.NEVER;
+      }
+      return numero;
+    })
+    .optional();
 
-// HU-05 y HU-06: GET /api/catalog/products?branchId=&onlyAvailable=&search=
-// Catálogo con disponibilidad por sucursal, con búsqueda opcional por nombre o componente activo
+const productsQuerySchema = z
+  .object({
+    branchId: z
+      .string({
+        required_error: 'Selecciona una sucursal.',
+        invalid_type_error: 'Selecciona una sucursal válida.',
+      })
+      .trim()
+      .regex(/^[a-f\d]{24}$/i, 'Selecciona una sucursal válida.'),
+    onlyAvailable: z
+      .enum(['true', 'false'], { message: 'onlyAvailable debe ser true o false.' })
+      .optional()
+      .transform((valor) => valor === 'true'),
+    search: searchSchema.optional(),
+    categoryId: z
+      .string({ invalid_type_error: 'Selecciona una categoría válida.' })
+      .trim()
+      .regex(/^[a-f\d]{24}$/i, 'Selecciona una categoría válida.')
+      .optional(),
+    minPrice: optionalPriceSchema('El precio mínimo'),
+    maxPrice: optionalPriceSchema('El precio máximo'),
+    sort: z
+      .enum(['price_asc', 'price_desc'], {
+        message: 'El orden debe ser price_asc o price_desc.',
+      })
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.minPrice === undefined ||
+      data.maxPrice === undefined ||
+      data.minPrice <= data.maxPrice,
+    {
+      message: 'El precio mínimo no puede ser mayor que el precio máximo.',
+      path: ['minPrice'],
+    },
+  );
+
+// HU-05, HU-06, HU-07 y HU-10: GET /api/catalog/products
+// Catálogo con disponibilidad por sucursal, búsqueda, categoría, rango de precios y ordenamiento
 export const getProducts = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const { branchId, onlyAvailable, search } = productsQuerySchema.parse(req.query);
-    const resultado = await catalogService.listProductsByBranch(branchId, onlyAvailable, search);
+    const { branchId, onlyAvailable, search, categoryId, minPrice, maxPrice, sort } =
+      productsQuerySchema.parse(req.query);
+    const filtros =
+      categoryId !== undefined ||
+      minPrice !== undefined ||
+      maxPrice !== undefined ||
+      sort !== undefined
+        ? { categoryId, minPrice, maxPrice, sort }
+        : undefined;
+    const resultado = await catalogService.listProductsByBranch(
+      branchId,
+      onlyAvailable,
+      search,
+      filtros,
+    );
     res.status(200).json(resultado);
   } catch (error) {
     next(error);

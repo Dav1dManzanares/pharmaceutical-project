@@ -80,6 +80,7 @@ export interface BranchDTO {
   latitud: number | null;
   longitud: number | null;
   activa: boolean;
+  abierta?: boolean | null;
   distanciaKm?: number;
 }
 
@@ -128,6 +129,7 @@ export interface CartDTO {
   sucursalNombre?: string;
   items: CartItemDTO[];
   total: number;
+  tieneAjustesPendientes?: boolean;
   fechaActualizacion: string;
 }
 

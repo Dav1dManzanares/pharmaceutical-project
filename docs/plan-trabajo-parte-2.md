@@ -38,7 +38,7 @@
 
 ### HU-11 (#14) — Como cliente, quiero consultar las ofertas vigentes para aprovechar descuentos.
 
-**Responsables:** Orlin (Backend) · Elvin (Frontend)
+**Responsables:** Orlin (Backend) · Carlos (Frontend)
 
 #### Orlin — Backend
 
@@ -54,7 +54,7 @@
 **Resultado final:**
 - El endpoint devuelve únicamente productos con promociones activas y su porcentaje de descuento.
 
-#### Elvin — Frontend
+#### Carlos — Frontend
 
 **Qué hará:**
 - Agregar sección destacada de "Ofertas" en `HomePage.tsx`.
@@ -73,49 +73,24 @@
 
 ### HU-15 (#1) — Como cliente, quiero seleccionar la sucursal más cercana con existencias de mi producto para ahorrar tiempo de traslado y asegurar disponibilidad antes de asistir.
 
-**Responsables:** Orlin (Backend) · Elvin (Frontend — Sucursales) · Carlos (Frontend — Detalle de producto)
-
-#### Orlin — Backend
+**Responsable:** Jefferson (Fullstack)
 
 **Qué hará:**
-- Crear `GET /api/catalog/branches/nearest?lat=&lng=&zone=&productId=`.
-- Ordenar sucursales por distancia o coincidencia de zona/municipio.
-- Devolver dirección, horario, si está abierta/cerrada y disponibilidad del producto.
+- Crear `GET /api/catalog/branches/nearest?lat=&lng=&zone=&productId=` ordenando sucursales por distancia o coincidencia de zona/municipio, con dirección, horario, estado abierta/cerrada y disponibilidad del producto.
+- Agregar botón para usar la ubicación del dispositivo y campo manual de zona/municipio en `BranchesPage.tsx`, permitiendo cambiar la sucursal en `BranchContext`.
+- Mostrar en `ProductDetailPage.tsx` la lista de otras sucursales con existencias del producto *(especialmente cuando esté agotado en la sucursal actual)* y permitir cambiar directamente a una de esas sedes en `BranchContext` *(disparando revalidación del carrito si aplica)*.
 
 **Archivos:**
 - `backend/src/routes/catalog.routes.ts`
 - `backend/src/controllers/catalog.controller.ts`
 - `backend/src/services/catalog.service.ts`
-
-**Resultado final:**
-- El endpoint devuelve las sucursales ordenadas por cercanía con su estado de apertura y stock del producto consultado.
-
-#### Elvin — Frontend (Sucursales)
-
-**Qué hará:**
-- Agregar botón para usar la ubicación del dispositivo y campo manual de zona/municipio en `BranchesPage.tsx`.
-- Mostrar el listado ordenado por distancia con estado abierta/cerrada y disponibilidad.
-- Permitir cambiar la sucursal seleccionada en `BranchContext`.
-
-**Archivos:**
 - `frontend/src/api/catalog.api.ts`
-- `frontend/src/pages/catalog/BranchesPage.tsx`
 - `frontend/src/context/BranchContext.tsx`
-
-**Resultado final:**
-- El cliente ubica la sede más cercana con stock por GPS o zona manual y puede cambiar a esa sucursal desde la página de sucursales.
-
-#### Carlos — Frontend (Detalle de producto)
-
-**Qué hará:**
-- Mostrar en `ProductDetailPage.tsx` la lista de otras sucursales con existencias del producto *(especialmente cuando esté agotado en la sucursal actual)*.
-- Permitir cambiar directamente a una de esas sucursales en `BranchContext` *(disparando la revalidación del carrito si aplica)*.
-
-**Archivos:**
+- `frontend/src/pages/catalog/BranchesPage.tsx`
 - `frontend/src/pages/product/ProductDetailPage.tsx`
 
 **Resultado final:**
-- Desde el detalle de un producto (sobre todo si está agotado), el cliente ve en qué otras sucursales cercanas hay existencias y puede cambiar a esa sede con un clic.
+- El cliente ubica la sede más cercana con stock por GPS o zona manual (desde Sucursales o desde el detalle de un producto agotado) y cambia de sucursal con un clic.
 
 ---
 
@@ -125,46 +100,31 @@
 
 ### HU-22 (#22) — Como cliente registrado, quiero confirmar mi pedido desde el carrito y recibir un comprobante de pedido para retirar y pagar mis productos en la sucursal.
 
-**Responsables:** Orlin (Backend) · Carlos (Frontend)
-
-#### Orlin — Backend
+**Responsable:** Jefferson (Fullstack)
 
 **Qué hará:**
-- Crear `POST /api/orders` revalidando stock de todos los ítems del carrito.
-- Si falta stock en algún ítem, rechazar indicando exactamente cuáles ajustar sin crear pedido.
+- Crear `POST /api/orders` revalidando stock de todos los ítems del carrito; si falta stock, rechazar indicando exactamente cuáles ajustar sin crear pedido.
 - Si alcanza, crear pedido `Pendiente` con precios vigentes, reservar cantidades, vaciar carrito y generar comprobante sin valor fiscal.
-- Crear `POST /api/orders/:id/cancel` (permitido en `Pendiente`, `En preparación` o `Listo para retiro`) liberando la reserva.
-- Implementar cancelación automática tras 48 horas en `Listo para retiro` liberando reserva.
+- Crear `POST /api/orders/:id/cancel` (permitido en `Pendiente`, `En preparación` o `Listo para retiro`) liberando la reserva, e implementar cancelación automática tras 48 horas en `Listo para retiro`.
+- Conectar el botón "Confirmar pedido" en `CartPage.tsx` mostrando ítems a ajustar si falla stock.
+- Construir `OrderReceiptPage.tsx` con número de pedido, fecha, sucursal, productos, total final, estado, plazo de 48 h, leyenda de comprobante sin valor fiscal con pago presencial y botón para cancelar pedido cuando esté permitido.
 
 **Archivos:**
 - `backend/src/routes/orders.routes.ts`
 - `backend/src/controllers/orders.controller.ts`
 - `backend/src/services/orders.service.ts`
-
-**Resultado final:**
-- Confirmar reserva stock y vacía el carrito de forma consistente; cancelar (manual o por vencer 48 h) libera la reserva.
-
-#### Carlos — Frontend
-
-**Qué hará:**
-- Conectar el botón "Confirmar pedido" en `CartPage.tsx` mostrando ítems a ajustar si falla stock.
-- Construir `OrderReceiptPage.tsx` con número de pedido, fecha, sucursal, productos, total final, estado y plazo de 48 h.
-- Mostrar leyenda visible de que no es factura fiscal y el pago es presencial al retirar.
-- Agregar botón de cancelar pedido cuando el estado lo permita.
-
-**Archivos:**
 - `frontend/src/api/orders.api.ts`
 - `frontend/src/pages/cart/CartPage.tsx`
 - `frontend/src/pages/cart/OrderReceiptPage.tsx`
 
 **Resultado final:**
-- El cliente confirma su carrito, recibe su comprobante sin valor fiscal con plazo de 48 h y puede cancelar mientras esté permitido.
+- Confirmar reserva stock y vacía el carrito de forma consistente; el cliente recibe su comprobante sin valor fiscal con plazo de 48 h y cancelar (manual o por vencer 48 h) libera la reserva.
 
 ---
 
 ### HU-17 (#4) — Como empleado, quiero gestionar los pedidos de los clientes de mi sucursal para prepararlos y entregarlos presencialmente.
 
-**Responsable:** Orlin (Fullstack)
+**Responsable:** Jefferson (Fullstack)
 
 **Qué hará:**
 - Crear `GET /api/orders/branch` listando solo los pedidos de la sucursal del empleado, ordenados por llegada.
@@ -189,7 +149,7 @@
 
 ### HU-18 (#12) — Como cliente registrado, quiero ver el historial de mis pedidos y su estado actual para saber cuándo pasar a retirarlos en la sucursal.
 
-**Responsables:** Orlin (Backend) · Carlos (Frontend)
+**Responsables:** Orlin (Backend) · Jefferson (Frontend)
 
 #### Orlin — Backend
 
@@ -205,7 +165,7 @@
 **Resultado final:**
 - El cliente consulta solo sus propios pedidos y comprobantes; el acceso a pedidos de otro usuario se rechaza.
 
-#### Carlos — Frontend
+#### Jefferson — Frontend
 
 **Qué hará:**
 - Construir `MyOrdersPage.tsx` con el listado cronológico de pedidos.
@@ -223,35 +183,23 @@
 
 ### HU-23 (#23) — Como cliente registrado, quiero recibir notificaciones sobre la confirmación y cambios de estado de mi pedido para saber cuándo pasar a retirarlo en la sucursal.
 
-**Responsables:** Orlin (Backend) · Carlos (Frontend)
-
-#### Orlin — Backend
+**Responsable:** Jefferson (Fullstack)
 
 **Qué hará:**
 - Registrar automáticamente una `Notificacion` al confirmar el pedido y en cada cambio de estado.
 - Incluir comprobante, sucursal y plazo de 48 h al pasar a `Listo para retiro`, y motivo en cancelaciones.
 - Crear `GET /api/orders/notifications` y `PATCH /api/orders/notifications/:id/read`.
+- Construir `NotificationsPage.tsx` listando los avisos del cliente, distinguiendo leídas y no leídas con botón para marcarlas como leídas.
 
 **Archivos:**
 - `backend/src/routes/orders.routes.ts`
 - `backend/src/controllers/orders.controller.ts`
 - `backend/src/services/orders.service.ts`
-
-**Resultado final:**
-- Cada cambio del pedido crea su notificación en MongoDB y el cliente puede consultarla y marcarla como leída.
-
-#### Carlos — Frontend
-
-**Qué hará:**
-- Construir `NotificationsPage.tsx` listando los avisos del cliente.
-- Distinguir notificaciones leídas y no leídas con botón para marcarlas como leídas.
-
-**Archivos:**
 - `frontend/src/api/orders.api.ts`
 - `frontend/src/pages/my-orders/NotificationsPage.tsx`
 
 **Resultado final:**
-- El cliente ve en su cuenta todas las notificaciones de sus pedidos y puede marcarlas como leídas.
+- Cada cambio del pedido crea su notificación en MongoDB y el cliente ve en su cuenta todas las notificaciones pudiendo marcarlas como leídas.
 
 ---
 

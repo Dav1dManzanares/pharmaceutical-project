@@ -51,8 +51,8 @@ git push -u origin feature/<bloque>
 | ID | Elemento | Ubicación | Responsable |
 | :--- | :--- | :--- | :--- |
 | `EC-01` | Código fuente del backend (MVC) | `backend/src/` | Jefferson, Orlin, Adonay |
-| `EC-02` | Código fuente del frontend (Vista) | `frontend/src/` | Elvin, Carlos, Jefferson, Orlin, Adonay |
+| `EC-02` | Código fuente del frontend (Vista) | `frontend/src/` | Elvin, Carlos, Jefferson, Adonay |
 | `EC-03` | Dependencias y configuración | `package.json`, `backend/package.json`, `frontend/package.json` | Jefferson |
 | `EC-04` | Modelos de base de datos y seed | `backend/src/models/`, `backend/src/config/seed.ts` | Jefferson |
-| `EC-05` | Pruebas automatizadas | `backend/tests/` | Orlin, Adonay |
+| `EC-05` | Pruebas automatizadas | `backend/tests/` | Jefferson, Orlin, Adonay |
 | `EC-06` | Variables de ejemplo y documentación | `backend/.env.example`, `frontend/.env.example`, `README.md`, `docs/` | Todo el equipo |

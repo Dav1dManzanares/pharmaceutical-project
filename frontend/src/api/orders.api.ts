@@ -12,6 +12,16 @@ export interface OrderReceiptBranchDTO {
   horario: string;
 }
 
+export interface MyOrderSummaryDTO {
+  id: string;
+  numero: string;
+  fecha: string;
+  sucursal: { id: string; nombre: string } | null;
+  total: number;
+  estado: EstadoPedido;
+  estadoTexto: string;
+}
+
 export interface OrderReceiptDTO {
   id: string;
   numero: string;
@@ -55,6 +65,14 @@ export const extractOrderStockAdjustments = (error: unknown): OrderStockAdjustme
   const data = error.response?.data as { itemsAjustar?: unknown } | undefined;
   if (!data || !Array.isArray(data.itemsAjustar)) return [];
   return data.itemsAjustar as OrderStockAdjustmentDTO[];
+};
+
+/**
+ * GET /api/orders/my — obtiene el historial cronológico de pedidos del cliente autenticado.
+ */
+export const getMyOrdersRequest = async (): Promise<MyOrderSummaryDTO[]> => {
+  const { data } = await http.get<{ pedidos: MyOrderSummaryDTO[] }>('/orders/my');
+  return Array.isArray(data.pedidos) ? data.pedidos : [];
 };
 
 /**

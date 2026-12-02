@@ -16,6 +16,9 @@ const {
   pedidoFindMock,
   pedidoFindOneMock,
   pedidoFindOneAndUpdateMock,
+  notificacionCreateMock,
+  notificacionFindMock,
+  notificacionFindOneAndUpdateMock,
 } = vi.hoisted(() => ({
   usuarioFindByIdMock: vi.fn(),
   carritoFindOneMock: vi.fn(),
@@ -30,6 +33,9 @@ const {
   pedidoFindMock: vi.fn(),
   pedidoFindOneMock: vi.fn(),
   pedidoFindOneAndUpdateMock: vi.fn(),
+  notificacionCreateMock: vi.fn(),
+  notificacionFindMock: vi.fn(),
+  notificacionFindOneAndUpdateMock: vi.fn(),
 }));
 
 vi.mock('../src/models/Usuario.model.js', () => ({
@@ -70,6 +76,14 @@ vi.mock('../src/models/Pedido.model.js', () => ({
   },
 }));
 
+vi.mock('../src/models/Notificacion.model.js', () => ({
+  Notificacion: {
+    create: notificacionCreateMock,
+    find: notificacionFindMock,
+    findOneAndUpdate: notificacionFindOneAndUpdateMock,
+  },
+}));
+
 import app from '../src/app.js';
 import {
   LEYENDA_COMPROBANTE,
@@ -77,6 +91,7 @@ import {
   expireOverdueOrders,
 } from '../src/services/orders.service.js';
 import {
+  CanalNotificacion,
   CondicionVenta,
   EstadoCuenta,
   EstadoPedido,
@@ -163,6 +178,10 @@ beforeEach(() => {
   pedidoFindMock.mockReset();
   pedidoFindOneMock.mockReset();
   pedidoFindOneAndUpdateMock.mockReset();
+  notificacionCreateMock.mockReset();
+  notificacionCreateMock.mockResolvedValue({});
+  notificacionFindMock.mockReset();
+  notificacionFindOneAndUpdateMock.mockReset();
 });
 
 describe('HU-22 · POST /api/orders (confirmación, reserva y comprobante)', () => {
@@ -793,5 +812,158 @@ describe('HU-17 · Gestión de pedidos por sucursal (Empleado)', () => {
 
     expect(res.status).toBe(404);
     expect(pedidoFindOneMock).toHaveBeenCalledWith({ _id: ID_PEDIDO, sucursalId: ID_SUCURSAL });
+  });
+});
+
+describe('HU-23 · Notificaciones automáticas de pedidos', () => {
+  const ID_NOTIF = '6b0e7441d09e1708b7e8c901';
+
+  it('registra notificación con comprobante, sucursal y plazo de 48 h al pasar a LISTO_PARA_RETIRO y motivo al cancelar', async () => {
+    const basePedido = {
+      _id: ID_PEDIDO,
+      numero: 'PED-20261202-NOTIF1',
+      fecha: new Date(),
+      clienteId: { _id: ID_CLIENTE, nombre: 'Cliente Demo', correo: 'c@f.local', telefono: '7000' },
+      sucursalId: sucursalCentro,
+      items: [
+        { productoId: ID_PROD_1, nombre: 'Acetaminofén', cantidad: 1, precioUnitario: 3.5, subtotal: 3.5 },
+      ],
+      total: 3.5,
+      fechaLimiteRetiro: null,
+      motivoCancelacion: null,
+    };
+
+    // 1) Paso a LISTO_PARA_RETIRO
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(
+      chainLean({ ...basePedido, estado: EstadoPedido.EN_PREPARACION }),
+    );
+    pedidoFindOneAndUpdateMock.mockResolvedValueOnce({
+      ...basePedido,
+      estado: EstadoPedido.LISTO_PARA_RETIRO,
+    });
+
+    const rReady = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.LISTO_PARA_RETIRO },
+    });
+    expect(rReady.status).toBe(200);
+    expect(notificacionCreateMock).toHaveBeenCalledTimes(1);
+    const notifReady = notificacionCreateMock.mock.calls[0][0] as {
+      usuarioId: string;
+      pedidoId: string;
+      canal: CanalNotificacion;
+      mensaje: string;
+      leida: boolean;
+    };
+    expect(notifReady.usuarioId).toBe(ID_CLIENTE);
+    expect(notifReady.pedidoId).toBe(ID_PEDIDO);
+    expect(notifReady.canal).toBe(CanalNotificacion.SISTEMA);
+    expect(notifReady.leida).toBe(false);
+    expect(notifReady.mensaje).toContain('PED-20261202-NOTIF1');
+    expect(notifReady.mensaje).toContain('Sucursal Centro');
+    expect(notifReady.mensaje).toContain('48 horas');
+
+    // 2) Cancelación con motivo
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    pedidoFindOneMock.mockReturnValueOnce(
+      chainLean({ ...basePedido, estado: EstadoPedido.PENDIENTE }),
+    );
+    pedidoFindOneAndUpdateMock.mockResolvedValueOnce({
+      ...basePedido,
+      estado: EstadoPedido.CANCELADO,
+      motivoCancelacion: 'Lote retirado de venta',
+    });
+    existenciaUpdateOneMock.mockResolvedValueOnce({ modifiedCount: 1 });
+
+    const rCancel = await sendRequest('PATCH', `/api/orders/${ID_PEDIDO}/status`, {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+      body: { estado: EstadoPedido.CANCELADO, motivoCancelacion: 'Lote retirado de venta' },
+    });
+    expect(rCancel.status).toBe(200);
+    expect(notificacionCreateMock).toHaveBeenCalledTimes(2);
+    const notifCancel = notificacionCreateMock.mock.calls[1][0] as { mensaje: string };
+    expect(notifCancel.mensaje).toContain('Lote retirado de venta');
+  });
+
+  it('GET /api/orders/notifications lista avisos propios con conteo de no leídas y rechaza 401/403', async () => {
+    const sinSesion = await sendRequest('GET', '/api/orders/notifications');
+    expect(sinSesion.status).toBe(401);
+
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_EMPLEADO, Rol.EMPLEADO));
+    const comoEmpleado = await sendRequest('GET', '/api/orders/notifications', {
+      token: tokenDe(ID_EMPLEADO, Rol.EMPLEADO),
+    });
+    expect(comoEmpleado.status).toBe(403);
+
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_CLIENTE, Rol.CLIENTE));
+    notificacionFindMock.mockReturnValueOnce(
+      chainLean([
+        {
+          _id: ID_NOTIF,
+          pedidoId: { _id: ID_PEDIDO, numero: 'PED-20261202-NOTIF1', estado: EstadoPedido.LISTO_PARA_RETIRO },
+          fecha: new Date('2026-12-02T17:00:00Z'),
+          canal: CanalNotificacion.SISTEMA,
+          mensaje: 'Tu pedido PED-20261202-NOTIF1 está listo para retiro.',
+          leida: false,
+        },
+        {
+          _id: '6b0e7441d09e1708b7e8c902',
+          pedidoId: { _id: ID_PEDIDO, numero: 'PED-20261202-NOTIF1', estado: EstadoPedido.PENDIENTE },
+          fecha: new Date('2026-12-02T15:00:00Z'),
+          canal: CanalNotificacion.SISTEMA,
+          mensaje: 'Pedido confirmado.',
+          leida: true,
+        },
+      ]),
+    );
+
+    const res = await sendRequest('GET', '/api/orders/notifications', {
+      token: tokenDe(ID_CLIENTE, Rol.CLIENTE),
+    });
+    expect(res.status).toBe(200);
+    expect(notificacionFindMock).toHaveBeenCalledWith({ usuarioId: ID_CLIENTE });
+    expect(res.body.noLeidas).toBe(1);
+    expect((res.body.notificaciones as unknown[]).length).toBe(2);
+  });
+
+  it('PATCH /api/orders/notifications/:id/read marca como leída propia (200), rechaza ajena (404) e ID inválido (400)', async () => {
+    // ID inválido -> 400
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_CLIENTE, Rol.CLIENTE));
+    const invalido = await sendRequest('PATCH', '/api/orders/notifications/no-valido/read', {
+      token: tokenDe(ID_CLIENTE, Rol.CLIENTE),
+    });
+    expect(invalido.status).toBe(400);
+
+    // Ajena o inexistente -> 404
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_CLIENTE, Rol.CLIENTE));
+    notificacionFindOneAndUpdateMock.mockReturnValueOnce(chainLean(null));
+    const ajena = await sendRequest('PATCH', `/api/orders/notifications/${ID_NOTIF}/read`, {
+      token: tokenDe(ID_CLIENTE, Rol.CLIENTE),
+    });
+    expect(ajena.status).toBe(404);
+    expect(notificacionFindOneAndUpdateMock).toHaveBeenCalledWith(
+      { _id: ID_NOTIF, usuarioId: ID_CLIENTE },
+      { $set: { leida: true } },
+      { new: true },
+    );
+
+    // Propia -> 200 con leida: true
+    usuarioFindByIdMock.mockResolvedValueOnce(usuarioActivo(ID_CLIENTE, Rol.CLIENTE));
+    notificacionFindOneAndUpdateMock.mockReturnValueOnce(
+      chainLean({
+        _id: ID_NOTIF,
+        pedidoId: { _id: ID_PEDIDO, numero: 'PED-20261202-NOTIF1', estado: EstadoPedido.LISTO_PARA_RETIRO },
+        fecha: new Date('2026-12-02T17:00:00Z'),
+        canal: CanalNotificacion.SISTEMA,
+        mensaje: 'Tu pedido está listo para retiro.',
+        leida: true,
+      }),
+    );
+    const propia = await sendRequest('PATCH', `/api/orders/notifications/${ID_NOTIF}/read`, {
+      token: tokenDe(ID_CLIENTE, Rol.CLIENTE),
+    });
+    expect(propia.status).toBe(200);
+    expect((propia.body.notificacion as { leida: boolean }).leida).toBe(true);
   });
 });

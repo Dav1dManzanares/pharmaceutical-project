@@ -5,11 +5,17 @@ import { BUSINESS_CONSTANTS } from '../config/env.js';
 import { AppError } from '../middlewares/error.middleware.js';
 import { Carrito } from '../models/Carrito.model.js';
 import { Existencia } from '../models/Existencia.model.js';
+import { Notificacion } from '../models/Notificacion.model.js';
 import { Pedido, type IDetallePedido } from '../models/Pedido.model.js';
 import { Producto } from '../models/Producto.model.js';
 import { Promocion } from '../models/Promocion.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
-import { CondicionVenta, EstadoPedido, EstadoProducto } from '../types/enums.js';
+import {
+  CanalNotificacion,
+  CondicionVenta,
+  EstadoPedido,
+  EstadoProducto,
+} from '../types/enums.js';
 
 // ---------------------------------------------------------------------------
 // Constantes y DTOs compartidos (HU-18, HU-22)
@@ -196,11 +202,35 @@ const isOrderOverdue = (
   return new Date(fechaLimiteRetiro).getTime() <= ahora.getTime();
 };
 
+const formatFechaHora = (fecha: Date): string =>
+  new Intl.DateTimeFormat('es-SV', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(fecha);
+
+const registerOrderNotification = async (params: {
+  usuarioId: unknown;
+  pedidoId: unknown;
+  mensaje: string;
+}): Promise<void> => {
+  if (!params.usuarioId || !params.pedidoId) return;
+  await Notificacion.create({
+    usuarioId: params.usuarioId,
+    pedidoId: params.pedidoId,
+    fecha: new Date(),
+    canal: CanalNotificacion.SISTEMA,
+    mensaje: params.mensaje,
+    enviada: true,
+    leida: false,
+  });
+};
+
 const expireSingleOverdueOrder = async (
   pedidoId: unknown,
   items: ReadonlyArray<{ productoId: unknown; cantidad: number }>,
   sucursalId: unknown,
   ahora = new Date(),
+  notifyContext?: { clienteId?: unknown; numero?: string },
 ): Promise<boolean> => {
   const updated = await Pedido.findOneAndUpdate(
     {
@@ -222,6 +252,16 @@ const expireSingleOverdueOrder = async (
   }
 
   await releaseOrderReservations(items, sucursalId);
+
+  if (notifyContext?.clienteId) {
+    const numeroTexto = notifyContext.numero ? ` ${notifyContext.numero}` : '';
+    await registerOrderNotification({
+      usuarioId: notifyContext.clienteId,
+      pedidoId,
+      mensaje: `Tu pedido${numeroTexto} fue cancelado automáticamente. Motivo: ${MOTIVO_CANCELACION_AUTO_48H}`,
+    });
+  }
+
   return true;
 };
 
@@ -272,7 +312,10 @@ export const getOrderReceipt = async (
 
   const s = pedido.sucursalId;
   if (isOrderOverdue(pedido.estado, pedido.fechaLimiteRetiro) && s) {
-    const expired = await expireSingleOverdueOrder(pedido._id, pedido.items, s._id);
+    const expired = await expireSingleOverdueOrder(pedido._id, pedido.items, s._id, new Date(), {
+      clienteId,
+      numero: pedido.numero,
+    });
     if (expired) {
       return buildComprobanteDTO(
         {
@@ -305,12 +348,15 @@ export const expireOverdueOrders = async (
     estado: EstadoPedido.LISTO_PARA_RETIRO,
     fechaLimiteRetiro: { $ne: null, $lte: ahora },
   })
-    .select('_id sucursalId items')
+    .select('_id numero clienteId sucursalId items')
     .lean();
 
   let cancelados = 0;
   for (const p of vencidos) {
-    const expired = await expireSingleOverdueOrder(p._id, p.items, p.sucursalId, ahora);
+    const expired = await expireSingleOverdueOrder(p._id, p.items, p.sucursalId, ahora, {
+      clienteId: p.clienteId,
+      numero: p.numero,
+    });
     if (expired) {
       cancelados += 1;
     }
@@ -538,6 +584,12 @@ export const createOrderFromCart = async (clienteId: string): Promise<Comprobant
   carrito.fechaActualizacion = new Date();
   await carrito.save();
 
+  await registerOrderNotification({
+    usuarioId: clienteId,
+    pedidoId: pedidoCreado._id,
+    mensaje: `Pedido ${pedidoCreado.numero} confirmado en ${sucursal.nombre} por $${total.toFixed(2)}. Te avisaremos cuando esté listo para retiro.`,
+  });
+
   return buildComprobanteDTO(pedidoCreado, sucursal);
 };
 
@@ -564,7 +616,10 @@ export const cancelOrderByClient = async (
   const sucursalId = sucursal ? sucursal._id : pedido.sucursalId;
 
   if (isOrderOverdue(pedido.estado, pedido.fechaLimiteRetiro)) {
-    await expireSingleOverdueOrder(pedido._id, pedido.items, sucursalId);
+    await expireSingleOverdueOrder(pedido._id, pedido.items, sucursalId, new Date(), {
+      clienteId,
+      numero: pedido.numero,
+    });
     return {
       message:
         'El pedido ya había superado el plazo de 48 horas y fue cancelado automáticamente liberando la reserva.',
@@ -613,6 +668,12 @@ export const cancelOrderByClient = async (
   }
 
   await releaseOrderReservations(pedido.items, sucursalId);
+
+  await registerOrderNotification({
+    usuarioId: clienteId,
+    pedidoId: pedido._id,
+    mensaje: `Tu pedido ${pedido.numero} ha sido cancelado. Motivo: ${motivoFinal}`,
+  });
 
   return {
     message: 'Pedido cancelado correctamente y existencias liberadas.',
@@ -793,14 +854,29 @@ export const updateOrderStatusByStaff = async (
 
   const pedido = await Pedido.findOne({ _id: pedidoId, sucursalId })
     .populate<{ clienteId: ClientePoblado | null }>('clienteId', 'nombre correo telefono')
+    .populate<{ sucursalId: SucursalPoblada | null }>('sucursalId', 'nombre direccion')
     .lean();
 
   if (!pedido) {
     throw new AppError('Pedido no encontrado en tu sucursal.', 404);
   }
 
+  const clienteNotifId =
+    pedido.clienteId && typeof pedido.clienteId === 'object' && '_id' in pedido.clienteId
+      ? pedido.clienteId._id
+      : pedido.clienteId;
+
+  const sucursalObj =
+    pedido.sucursalId && typeof pedido.sucursalId === 'object' && 'nombre' in pedido.sucursalId
+      ? pedido.sucursalId
+      : null;
+  const sucursalNombre = sucursalObj?.nombre ?? 'tu sucursal';
+
   if (isOrderOverdue(pedido.estado, pedido.fechaLimiteRetiro)) {
-    await expireSingleOverdueOrder(pedido._id, pedido.items, sucursalId);
+    await expireSingleOverdueOrder(pedido._id, pedido.items, sucursalId, new Date(), {
+      clienteId: clienteNotifId,
+      numero: pedido.numero,
+    });
     throw new AppError(
       `El pedido superó el plazo de ${BUSINESS_CONSTANTS.ORDER_PICKUP_DEADLINE_HOURS} horas para retiro y fue cancelado automáticamente.`,
       400,
@@ -868,7 +944,27 @@ export const updateOrderStatusByStaff = async (
     await releaseOrderReservations(pedido.items, sucursalId);
   }
 
-  // Punto de integración HU-23: disparar notificación al cliente por cambio de estado
+  // HU-23: registrar notificación automática al cliente por cambio de estado
+  let mensajeNotificacion = '';
+  if (nuevoEstado === EstadoPedido.EN_PREPARACION) {
+    mensajeNotificacion = `Tu pedido ${pedido.numero} en ${sucursalNombre} está ahora en preparación.`;
+  } else if (nuevoEstado === EstadoPedido.LISTO_PARA_RETIRO) {
+    const limiteTexto = nuevaFechaLimite ? ` (antes del ${formatFechaHora(nuevaFechaLimite)})` : '';
+    const direccionTexto = sucursalObj?.direccion ? ` — ${sucursalObj.direccion}` : '';
+    mensajeNotificacion = `Tu pedido ${pedido.numero} está listo para retiro en ${sucursalNombre}${direccionTexto}. Recuerda presentar tu comprobante y retirarlo dentro del plazo de ${BUSINESS_CONSTANTS.ORDER_PICKUP_DEADLINE_HOURS} horas${limiteTexto}.`;
+  } else if (nuevoEstado === EstadoPedido.ENTREGADO) {
+    mensajeNotificacion = `Tu pedido ${pedido.numero} ha sido entregado en ${sucursalNombre}. ¡Gracias por tu compra!`;
+  } else if (nuevoEstado === EstadoPedido.CANCELADO) {
+    mensajeNotificacion = `Tu pedido ${pedido.numero} en ${sucursalNombre} fue cancelado. Motivo: ${nuevoMotivo ?? 'Cancelado por la sucursal.'}`;
+  }
+
+  if (mensajeNotificacion) {
+    await registerOrderNotification({
+      usuarioId: clienteNotifId,
+      pedidoId: pedido._id,
+      mensaje: mensajeNotificacion,
+    });
+  }
 
   const mensajesPorEstado: Record<EstadoPedido, string> = {
     [EstadoPedido.PENDIENTE]: 'Estado actualizado a Pendiente.',
@@ -886,5 +982,103 @@ export const updateOrderStatusByStaff = async (
       fechaLimiteRetiro: nuevaFechaLimite,
       motivoCancelacion: nuevoMotivo,
     }),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-23: Notificaciones del cliente (historial y marcado como leída)
+// ---------------------------------------------------------------------------
+
+interface PedidoNotifPoblado {
+  _id: unknown;
+  numero?: string;
+  estado?: EstadoPedido;
+}
+
+export interface NotificationItemDTO {
+  id: string;
+  pedidoId: string;
+  pedidoNumero: string | null;
+  pedidoEstado: EstadoPedido | null;
+  fecha: Date;
+  canal: CanalNotificacion;
+  mensaje: string;
+  leida: boolean;
+}
+
+export interface ClientNotificationsListDTO {
+  noLeidas: number;
+  notificaciones: NotificationItemDTO[];
+}
+
+const buildNotificationDTO = (n: {
+  _id: unknown;
+  pedidoId: PedidoNotifPoblado | unknown;
+  fecha: Date;
+  canal: CanalNotificacion;
+  mensaje: string;
+  leida: boolean;
+}): NotificationItemDTO => {
+  const pedidoObj =
+    n.pedidoId && typeof n.pedidoId === 'object' && '_id' in n.pedidoId
+      ? (n.pedidoId as PedidoNotifPoblado)
+      : null;
+
+  return {
+    id: String(n._id),
+    pedidoId: pedidoObj ? String(pedidoObj._id) : String(n.pedidoId),
+    pedidoNumero: pedidoObj?.numero ?? null,
+    pedidoEstado: pedidoObj?.estado ?? null,
+    fecha: n.fecha,
+    canal: n.canal,
+    mensaje: n.mensaje,
+    leida: Boolean(n.leida),
+  };
+};
+
+/**
+ * Lista todas las notificaciones del cliente autenticado (más recientes primero)
+ * junto con el contador de notificaciones sin leer.
+ */
+export const listClientNotifications = async (
+  clienteId: string,
+): Promise<ClientNotificationsListDTO> => {
+  const docs = await Notificacion.find({ usuarioId: clienteId })
+    .populate<{ pedidoId: PedidoNotifPoblado | null }>('pedidoId', 'numero estado')
+    .sort({ fecha: -1, _id: -1 })
+    .lean();
+
+  const notificaciones = docs.map((doc) => buildNotificationDTO(doc));
+  const noLeidas = notificaciones.filter((n) => !n.leida).length;
+
+  return {
+    noLeidas,
+    notificaciones,
+  };
+};
+
+/**
+ * Marca una notificación propia del cliente como leída.
+ * Si no existe o pertenece a otro usuario, responde 404.
+ */
+export const markClientNotificationAsRead = async (
+  notificacionId: string,
+  clienteId: string,
+): Promise<{ message: string; notificacion: NotificationItemDTO }> => {
+  const updated = await Notificacion.findOneAndUpdate(
+    { _id: notificacionId, usuarioId: clienteId },
+    { $set: { leida: true } },
+    { new: true },
+  )
+    .populate<{ pedidoId: PedidoNotifPoblado | null }>('pedidoId', 'numero estado')
+    .lean();
+
+  if (!updated) {
+    throw new AppError('Notificación no encontrada.', 404);
+  }
+
+  return {
+    message: 'Notificación marcada como leída.',
+    notificacion: buildNotificationDTO(updated),
   };
 };

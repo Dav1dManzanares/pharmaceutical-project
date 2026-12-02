@@ -163,3 +163,41 @@ export const updateOrderStatus = async (
     next(error);
   }
 };
+
+const notificationParamsSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, 'Notificación no válida.'),
+});
+
+// HU-23: GET /api/orders/notifications — notificaciones del cliente autenticado
+export const getMyNotifications = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const clienteId = clienteAutenticado(req);
+    const resultado = await ordersService.listClientNotifications(clienteId);
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// HU-23: PATCH /api/orders/notifications/:id/read — marcar notificación propia como leída
+export const markNotificationRead = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const clienteId = clienteAutenticado(req);
+    const { id } = notificationParamsSchema.parse(req.params);
+    const resultado = await ordersService.markClientNotificationAsRead(id, clienteId);
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};

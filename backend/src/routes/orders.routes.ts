@@ -10,6 +10,20 @@ const router = Router();
 // HU-18: historial de pedidos del cliente autenticado (se declara antes de las rutas con /:id)
 router.get('/my', requireAuth, requireRole(Rol.CLIENTE), ordersController.getMyOrders);
 
+// HU-23: notificaciones de pedidos del cliente autenticado
+router.get(
+  '/notifications',
+  requireAuth,
+  requireRole(Rol.CLIENTE),
+  ordersController.getMyNotifications,
+);
+router.patch(
+  '/notifications/:id/read',
+  requireAuth,
+  requireRole(Rol.CLIENTE),
+  ordersController.markNotificationRead,
+);
+
 // HU-17: listado de pedidos de la sucursal asignada al empleado (orden de llegada)
 router.get('/branch', requireAuth, requireRole(Rol.EMPLEADO), ordersController.getBranchOrders);
 

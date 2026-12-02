@@ -1,6 +1,6 @@
 // Llamadas HTTP de pedidos (HU-22 y comprobante HU-18)
 import axios from 'axios';
-import type { EstadoPedido, OrderItemDTO } from '../types';
+import type { CanalNotificacion, EstadoPedido, OrderItemDTO } from '../types';
 import { http } from './http';
 
 export interface OrderReceiptBranchDTO {
@@ -92,6 +92,27 @@ export interface UpdateOrderStatusResponse {
   pedido: BranchOrderDTO;
 }
 
+export interface OrderNotificationDTO {
+  id: string;
+  pedidoId: string;
+  pedidoNumero: string | null;
+  pedidoEstado: EstadoPedido | null;
+  fecha: string;
+  canal: CanalNotificacion;
+  mensaje: string;
+  leida: boolean;
+}
+
+export interface NotificationsListResponse {
+  noLeidas: number;
+  notificaciones: OrderNotificationDTO[];
+}
+
+export interface MarkNotificationReadResponse {
+  message: string;
+  notificacion: OrderNotificationDTO;
+}
+
 /**
  * Extrae el listado de ítems a ajustar devuelto por POST /api/orders (HTTP 409)
  * cuando el stock cambió o algún producto ya no alcanza.
@@ -164,6 +185,30 @@ export const updateOrderStatusRequest = async (
   const { data } = await http.patch<UpdateOrderStatusResponse>(
     `/orders/${orderId}/status`,
     payload,
+  );
+  return data;
+};
+
+/**
+ * GET /api/orders/notifications — historial de notificaciones de pedidos del cliente.
+ */
+export const getNotificationsRequest = async (): Promise<NotificationsListResponse> => {
+  const { data } = await http.get<NotificationsListResponse>('/orders/notifications');
+  const notificaciones = Array.isArray(data.notificaciones) ? data.notificaciones : [];
+  return {
+    noLeidas: typeof data.noLeidas === 'number' ? data.noLeidas : notificaciones.filter((n) => !n.leida).length,
+    notificaciones,
+  };
+};
+
+/**
+ * PATCH /api/orders/notifications/:id/read — marca una notificación propia como leída.
+ */
+export const markNotificationReadRequest = async (
+  notificationId: string,
+): Promise<MarkNotificationReadResponse> => {
+  const { data } = await http.patch<MarkNotificationReadResponse>(
+    `/orders/notifications/${notificationId}/read`,
   );
   return data;
 };

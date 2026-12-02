@@ -1,4 +1,4 @@
-// Pruebas funcionales de catálogo: HU-04, HU-05, HU-06, HU-07 y HU-10 (Vitest)
+// Pruebas funcionales de catálogo: HU-04, HU-05, HU-06, HU-07, HU-08, HU-09 y HU-10 (Vitest)
 // npx vitest run tests/catalog.test.ts
 import type { AddressInfo } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,16 +7,26 @@ const {
   findMock,
   findOneMock,
   productoFindMock,
+  productoFindOneMock,
   existenciaFindMock,
+  existenciaFindOneMock,
   categoriaFindMock,
   categoriaFindOneMock,
+  categoriaFindByIdMock,
+  promocionFindMock,
+  eventoConsultaCreateMock,
 } = vi.hoisted(() => ({
   findMock: vi.fn(),
   findOneMock: vi.fn(),
   productoFindMock: vi.fn(),
+  productoFindOneMock: vi.fn(),
   existenciaFindMock: vi.fn(),
+  existenciaFindOneMock: vi.fn(),
   categoriaFindMock: vi.fn(),
   categoriaFindOneMock: vi.fn(),
+  categoriaFindByIdMock: vi.fn(),
+  promocionFindMock: vi.fn(),
+  eventoConsultaCreateMock: vi.fn(),
 }));
 
 vi.mock('../src/models/Sucursal.model.js', () => ({
@@ -24,15 +34,27 @@ vi.mock('../src/models/Sucursal.model.js', () => ({
 }));
 
 vi.mock('../src/models/Producto.model.js', () => ({
-  Producto: { find: productoFindMock },
+  Producto: { find: productoFindMock, findOne: productoFindOneMock },
 }));
 
 vi.mock('../src/models/Existencia.model.js', () => ({
-  Existencia: { find: existenciaFindMock },
+  Existencia: { find: existenciaFindMock, findOne: existenciaFindOneMock },
 }));
 
 vi.mock('../src/models/Categoria.model.js', () => ({
-  Categoria: { find: categoriaFindMock, findOne: categoriaFindOneMock },
+  Categoria: {
+    find: categoriaFindMock,
+    findOne: categoriaFindOneMock,
+    findById: categoriaFindByIdMock,
+  },
+}));
+
+vi.mock('../src/models/Promocion.model.js', () => ({
+  Promocion: { find: promocionFindMock },
+}));
+
+vi.mock('../src/models/EventoConsulta.model.js', () => ({
+  EventoConsulta: { create: eventoConsultaCreateMock },
 }));
 
 import app from '../src/app.js';
@@ -81,9 +103,14 @@ beforeEach(() => {
   findMock.mockReset();
   findOneMock.mockReset();
   productoFindMock.mockReset();
+  productoFindOneMock.mockReset();
   existenciaFindMock.mockReset();
+  existenciaFindOneMock.mockReset();
   categoriaFindMock.mockReset();
   categoriaFindOneMock.mockReset();
+  categoriaFindByIdMock.mockReset();
+  promocionFindMock.mockReset();
+  eventoConsultaCreateMock.mockReset();
 });
 
 /** Simula una consulta encadenable de Mongoose (.select().sort().limit().lean()) que resuelve con el resultado dado. */
@@ -790,5 +817,94 @@ describe('HU-10 · Rango de precios y ordenamiento en catálogo', () => {
     await expect(
       listProductsByBranch(ID_CENTRO, false, undefined, { minPrice: 20, maxPrice: 10 }),
     ).rejects.toThrow(AppError);
+  });
+});
+
+// ===========================================================================
+// HU-08 y HU-09: Detalle completo de producto + EventoConsulta + condición de receta
+// ===========================================================================
+
+const ID_PRODUCTO_DETALLE = '6b0e7441d09e1708b7e8d501';
+
+describe('HU-08 y HU-09 · Detalle de producto y registro de EventoConsulta', () => {
+  it('GET /api/catalog/products/:id?branchId= devuelve ficha técnica completa, promoción, stock y guarda EventoConsulta', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    productoFindOneMock.mockReturnValueOnce(
+      consulta({
+        _id: ID_PRODUCTO_DETALLE,
+        nombre: 'Amoxicilina',
+        descripcion: 'Antibiótico de amplio espectro.',
+        presentacion: '500 mg x 21 cápsulas',
+        componentesActivos: 'Amoxicilina 500 mg',
+        modoUso: 'Tomar según indicación médica cada 8 horas.',
+        contraindicaciones: 'Alergia a penicilinas.',
+        precio: 10,
+        condicionVenta: CondicionVenta.REQUIERE_RECETA,
+        estado: EstadoProducto.PUBLICADO,
+        categoriaId: ID_CAT_ANALGESICOS,
+        imagenes: ['https://img.local/frente.jpg', 'https://img.local/reverso.jpg'],
+      }),
+    );
+    categoriaFindByIdMock.mockReturnValueOnce(consulta({ _id: ID_CAT_ANALGESICOS, nombre: 'Antibióticos' }));
+    existenciaFindOneMock.mockReturnValueOnce(
+      consulta({ cantidad: 12, reservada: 2, umbralMinimo: 5 }),
+    );
+    promocionFindMock.mockReturnValueOnce(consulta([{ precioPromocional: 8 }]));
+    eventoConsultaCreateMock.mockResolvedValueOnce({ _id: 'evt-1' });
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products/${ID_PRODUCTO_DETALLE}?branchId=${ID_CENTRO}`,
+    );
+
+    expect(status).toBe(200);
+    expect(eventoConsultaCreateMock).toHaveBeenCalledTimes(1);
+    expect(eventoConsultaCreateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        productoId: ID_PRODUCTO_DETALLE,
+        sucursalId: ID_CENTRO,
+      }),
+    );
+
+    const producto = cuerpo.producto as Record<string, unknown>;
+    expect(producto).toMatchObject({
+      id: ID_PRODUCTO_DETALLE,
+      nombre: 'Amoxicilina',
+      descripcion: 'Antibiótico de amplio espectro.',
+      presentacion: '500 mg x 21 cápsulas',
+      componentesActivos: 'Amoxicilina 500 mg',
+      modoUso: 'Tomar según indicación médica cada 8 horas.',
+      contraindicaciones: 'Alergia a penicilinas.',
+      categoriaNombre: 'Antibióticos',
+      precioRegular: 10,
+      precioPromocional: 8,
+      porcentajeDescuento: 20,
+      precioVigente: 8,
+      condicionVenta: CondicionVenta.REQUIERE_RECETA,
+      disponible: 10,
+      estadoStock: 'Disponible',
+      imagenes: ['https://img.local/frente.jpg', 'https://img.local/reverso.jpg'],
+    });
+  });
+
+  it('responde 404 si el producto no existe o no está PUBLICADO y no registra EventoConsulta', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
+    productoFindOneMock.mockReturnValueOnce(consulta(null));
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products/${ID_PRODUCTO_DETALLE}?branchId=${ID_CENTRO}`,
+    );
+
+    expect(status).toBe(404);
+    expect(cuerpo.message).toBe('Producto no encontrado.');
+    expect(eventoConsultaCreateMock).not.toHaveBeenCalled();
+  });
+
+  it('responde 400 si falta branchId o si :id tiene formato inválido', async () => {
+    const sinBranch = await pedir(`/api/catalog/products/${ID_PRODUCTO_DETALLE}`);
+    const badId = await pedir(`/api/catalog/products/id-invalido?branchId=${ID_CENTRO}`);
+
+    expect(sinBranch.status).toBe(400);
+    expect(badId.status).toBe(400);
+    expect(eventoConsultaCreateMock).not.toHaveBeenCalled();
   });
 });

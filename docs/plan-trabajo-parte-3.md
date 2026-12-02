@@ -127,7 +127,7 @@
 ## Cierre de Parte 3 y Release `v1.0.0`
 
 - **Pruebas unitarias con Vitest *(requisito de entrega final)*:**
-  - **Orlin:** agregar pruebas en `backend/tests/orders.test.ts` *(reserva de stock, transiciones de estado y rechazo de receta en carrito)* dentro de `feature/relacionados-favoritos-compartir`.
+  - **Jefferson:** agregar pruebas en `backend/tests/orders.test.ts` *(reserva de stock, transiciones de estado y rechazo de receta en carrito)*.
   - **Adonay:** agregar pruebas en `backend/tests/inventory.test.ts` *(cálculo de disponible, alertas de stock, duplicados y promociones)* dentro de `feature/reporte-top10`.
 - **Verificación en navegador:**
   - **Elvin y Carlos:** recorrer todos los flujos de la tienda pública contra el backend real y MongoDB para confirmar que no hay errores.

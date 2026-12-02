@@ -54,3 +54,25 @@ export const getMeRequest = async (): Promise<{ user: UserDTO }> => {
   const { data } = await http.get<{ user: UserDTO }>('/auth/me');
   return data;
 };
+
+export interface ForgotPasswordResponse {
+  message: string;
+}
+
+export interface ResetPasswordPayload {
+  correo: string;
+  codigo: string;
+  nuevaContrasena: string;
+}
+
+export const forgotPasswordRequest = async (correo: string): Promise<ForgotPasswordResponse> => {
+  const { data } = await http.post<ForgotPasswordResponse>('/auth/forgot-password', { correo });
+  return data;
+};
+
+export const resetPasswordRequest = async (
+  payload: ResetPasswordPayload,
+): Promise<{ message: string }> => {
+  const { data } = await http.post<{ message: string }>('/auth/reset-password', payload);
+  return data;
+};

@@ -1,50 +1,150 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CalendarClock,
   CheckCircle2,
   Clock,
   Compass,
   ExternalLink,
+  LocateFixed,
   MapPin,
+  Navigation,
   Phone,
   RefreshCw,
+  Search,
+  X,
 } from 'lucide-react';
-import { getCatalogBranchesRequest, splitBranchSchedule } from '../../api/catalog.api';
+import {
+  getNearestBranchesRequest,
+  splitBranchSchedule,
+  type NearestBranchDTO,
+} from '../../api/catalog.api';
 import { getApiErrorMessage } from '../../api/http';
 import { useBranch } from '../../context/BranchContext';
-import type { BranchDTO } from '../../types';
 
 export const BranchesPage = () => {
   const navigate = useNavigate();
   const { selectedBranch, setSelectedBranch } = useBranch();
 
-  const [branches, setBranches] = useState<BranchDTO[]>([]);
+  const [branches, setBranches] = useState<NearestBranchDTO[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadBranches = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await getCatalogBranchesRequest();
-      setBranches(list);
-    } catch (err) {
-      setError(
-        getApiErrorMessage(err, 'No se pudieron cargar las sucursales y horarios de atención.'),
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [zoneInput, setZoneInput] = useState<string>('');
+  const [activeZone, setActiveZone] = useState<string>('');
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState<boolean>(false);
+  const [locationNotice, setLocationNotice] = useState<{
+    type: 'info' | 'warning';
+    text: string;
+  } | null>(null);
+  const [sortCriterion, setSortCriterion] = useState<'ubicacion' | 'zona' | 'alfabetico'>(
+    'alfabetico',
+  );
+
+  const loadBranches = useCallback(
+    async (overrides?: {
+      lat?: number;
+      lng?: number;
+      zone?: string;
+      clearCoords?: boolean;
+    }) => {
+      const nextCoords = overrides?.clearCoords
+        ? null
+        : overrides?.lat !== undefined && overrides?.lng !== undefined
+          ? { lat: overrides.lat, lng: overrides.lng }
+          : coords;
+      const nextZone = overrides?.zone !== undefined ? overrides.zone : activeZone;
+
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await getNearestBranchesRequest({
+          lat: nextCoords?.lat,
+          lng: nextCoords?.lng,
+          zone: nextZone || undefined,
+        });
+        setBranches(res.sucursales);
+        setSortCriterion(res.criterio);
+      } catch (err) {
+        setError(
+          getApiErrorMessage(err, 'No se pudieron cargar las sucursales y horarios de atención.'),
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeZone, coords],
+  );
 
   useEffect(() => {
     void loadBranches();
   }, [loadBranches]);
 
-  const handleSelectAndBrowse = (branch: BranchDTO) => {
+  const handleUseMyLocation = () => {
+    if (!('geolocation' in navigator)) {
+      setLocationNotice({
+        type: 'warning',
+        text: 'Tu navegador no soporta geolocalización. Puedes ingresar tu zona o municipio manualmente.',
+      });
+      return;
+    }
+
+    setLocating(true);
+    setLocationNotice(null);
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const next = {
+          lat: Math.round(position.coords.latitude * 100000) / 100000,
+          lng: Math.round(position.coords.longitude * 100000) / 100000,
+        };
+        setCoords(next);
+        setLocating(false);
+        setLocationNotice({
+          type: 'info',
+          text: `Sucursales ordenadas por cercanía a tu ubicación (${next.lat}, ${next.lng}).`,
+        });
+      },
+      (geoError) => {
+        setLocating(false);
+        const msg =
+          geoError.code === geoError.PERMISSION_DENIED
+            ? 'Permiso de ubicación denegado. Puedes escribir tu zona o municipio en el campo manual.'
+            : 'No se pudo obtener tu ubicación en este momento. Intenta ingresando tu zona o municipio.';
+        setLocationNotice({ type: 'warning', text: msg });
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+    );
+  };
+
+  const handleZoneSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const cleaned = zoneInput.trim();
+    setActiveZone(cleaned);
+    if (cleaned) {
+      setLocationNotice({
+        type: 'info',
+        text: `Priorizando sucursales coincidentes con «${cleaned}».`,
+      });
+    } else if (!coords) {
+      setLocationNotice(null);
+    }
+  };
+
+  const handleClearLocationFilters = () => {
+    setZoneInput('');
+    setActiveZone('');
+    setCoords(null);
+    setLocationNotice(null);
+  };
+
+  const hasLocationFilter = Boolean(coords || activeZone);
+
+  const handleSelectAndBrowse = (branch: NearestBranchDTO) => {
     setSelectedBranch(branch);
     navigate('/catalogo');
   };
@@ -73,6 +173,82 @@ export const BranchesPage = () => {
           <span>{loading ? 'Actualizando...' : 'Actualizar sucursales'}</span>
         </button>
       </div>
+
+      <div className="catalog-toolbar" style={{ marginBottom: 18 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 10,
+            width: '100%',
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-lime"
+            onClick={handleUseMyLocation}
+            disabled={locating}
+          >
+            <LocateFixed size={15} />
+            <span>{locating ? 'Obteniendo ubicación...' : 'Usar mi ubicación'}</span>
+          </button>
+
+          <form
+            onSubmit={handleZoneSubmit}
+            style={{
+              display: 'flex',
+              flex: '1 1 260px',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ position: 'relative', flex: '1 1 200px', minWidth: 180 }}>
+              <input
+                type="text"
+                className="input-control"
+                placeholder="Buscar por zona, dirección o municipio (ej. San Miguel, Roosevelt)..."
+                aria-label="Zona o municipio"
+                value={zoneInput}
+                onChange={(e) => setZoneInput(e.target.value)}
+                maxLength={100}
+              />
+            </div>
+
+            <button type="submit" className="btn">
+              <Search size={14} />
+              <span>Buscar zona</span>
+            </button>
+
+            {hasLocationFilter && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={handleClearLocationFilters}
+              >
+                <X size={14} />
+                <span>Limpiar</span>
+              </button>
+            )}
+          </form>
+        </div>
+      </div>
+
+      {locationNotice && (
+        <div
+          className={`alert ${locationNotice.type === 'warning' ? 'alert-warning' : 'alert-success'}`}
+          role="status"
+          style={{ marginBottom: 14 }}
+        >
+          {locationNotice.type === 'warning' ? (
+            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          ) : (
+            <Navigation size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          )}
+          <span>{locationNotice.text}</span>
+        </div>
+      )}
 
       {selectedBranch && (
         <div className="alert alert-success" role="status" style={{ justifyContent: 'space-between' }}>
@@ -123,10 +299,12 @@ export const BranchesPage = () => {
         </div>
       ) : (
         <div className="branches-grid">
-          {branches.map((branch) => {
+          {branches.map((branch, index) => {
             const isSelected = selectedBranch?.id === branch.id;
             const { regular, special } = splitBranchSchedule(branch.horario);
             const hasCoordinates = branch.latitud !== null && branch.longitud !== null;
+            const isNearestHighlight =
+              index === 0 && (sortCriterion === 'ubicacion' || (sortCriterion === 'zona' && branch.coincideZona));
 
             return (
               <article
@@ -137,6 +315,16 @@ export const BranchesPage = () => {
                   <div>
                     <div className="branch-detail-badges">
                       <span className="badge badge-neutral">{branch.municipio}</span>
+                      {isNearestHighlight && (
+                        <span className="badge badge-teal">
+                          {sortCriterion === 'ubicacion' ? 'Más cercana' : 'Coincide con tu zona'}
+                        </span>
+                      )}
+                      {branch.distanciaKm !== null && (
+                        <span className="badge badge-yellow">
+                          a {branch.distanciaKm.toFixed(2)} km
+                        </span>
+                      )}
                       {branch.abierta === true && (
                         <span className="badge badge-lime">Abierta ahora</span>
                       )}

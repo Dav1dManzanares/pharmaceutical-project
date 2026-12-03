@@ -908,3 +908,108 @@ describe('HU-08 y HU-09 · Detalle de producto y registro de EventoConsulta', ()
     expect(eventoConsultaCreateMock).not.toHaveBeenCalled();
   });
 });
+
+describe('HU-15 · GET /api/catalog/branches/nearest (sucursal más cercana con existencias)', () => {
+  const ID_NORTE = '507f1f77bcf86cd799439012';
+  const ID_PROD = '507f1f77bcf86cd799439099';
+
+  const sucursalesMock = [
+    {
+      _id: ID_CENTRO,
+      nombre: 'Sucursal Centro',
+      direccion: '4ta Calle Poniente #120, Centro Histórico',
+      municipio: 'San Miguel',
+      telefono: '2661-1010',
+      horario: 'Lunes a Sábado 7:00 a. m. - 9:00 p. m.',
+      latitud: 13.4834,
+      longitud: -88.1833,
+    },
+    {
+      _id: ID_NORTE,
+      nombre: 'Sucursal Norte',
+      direccion: 'Avenida Roosevelt Norte #45, Plaza La Bendición',
+      municipio: 'San Miguel',
+      telefono: '2661-2020',
+      horario: 'Lunes a Sábado 7:30 a. m. - 8:30 p. m.',
+      latitud: 13.4972,
+      longitud: -88.1761,
+    },
+  ];
+
+  it('ordena sucursales por distancia real (Haversine) cuando llegan lat y lng', async () => {
+    findMock.mockReturnValueOnce(consulta(sucursalesMock));
+
+    // Coordenada muy cercana a Sucursal Norte (13.4972, -88.1761)
+    const { status, cuerpo } = await pedir(
+      '/api/catalog/branches/nearest?lat=13.4980&lng=-88.1760',
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.criterio).toBe('ubicacion');
+    const lista = cuerpo.sucursales as Array<{ id: string; distanciaKm: number }>;
+    expect(lista).toHaveLength(2);
+    expect(lista[0].id).toBe(ID_NORTE);
+    expect(lista[1].id).toBe(ID_CENTRO);
+    expect(lista[0].distanciaKm).toBeLessThan(lista[1].distanciaKm);
+  });
+
+  it('prioriza coincidencias por zona o municipio ignorando tildes y mayúsculas', async () => {
+    findMock.mockReturnValueOnce(consulta(sucursalesMock));
+
+    const { status, cuerpo } = await pedir('/api/catalog/branches/nearest?zone=roosevelt');
+
+    expect(status).toBe(200);
+    expect(cuerpo.criterio).toBe('zona');
+    const lista = cuerpo.sucursales as Array<{ id: string; coincideZona: boolean }>;
+    expect(lista[0].id).toBe(ID_NORTE);
+    expect(lista[0].coincideZona).toBe(true);
+    expect(lista[1].coincideZona).toBe(false);
+  });
+
+  it('prioriza sucursales con existencias disponibles cuando se envía productId', async () => {
+    productoFindOneMock.mockReturnValueOnce(consulta({ _id: ID_PROD }));
+    findMock.mockReturnValueOnce(consulta(sucursalesMock));
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([
+        { sucursalId: ID_CENTRO, cantidad: 2, reservada: 2, umbralMinimo: 5 }, // Agotado (0)
+        { sucursalId: ID_NORTE, cantidad: 15, reservada: 3, umbralMinimo: 5 }, // Disponible (12)
+      ]),
+    );
+
+    // Aunque el usuario esté parado justo en Sucursal Centro, Sucursal Norte va primero porque sí tiene stock
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/branches/nearest?lat=13.4834&lng=-88.1833&productId=${ID_PROD}`,
+    );
+
+    expect(status).toBe(200);
+    const lista = cuerpo.sucursales as Array<{
+      id: string;
+      disponible: number;
+      estadoStock: string;
+    }>;
+    expect(lista[0].id).toBe(ID_NORTE);
+    expect(lista[0].disponible).toBe(12);
+    expect(lista[0].estadoStock).toBe('Disponible');
+    expect(lista[1].id).toBe(ID_CENTRO);
+    expect(lista[1].disponible).toBe(0);
+    expect(lista[1].estadoStock).toBe('Agotado');
+  });
+
+  it('responde 400 si lat/lng vienen incompletos o fuera de rango, o productId inválido', async () => {
+    const soloLat = await pedir('/api/catalog/branches/nearest?lat=13.48');
+    const latFuera = await pedir('/api/catalog/branches/nearest?lat=120&lng=-88');
+    const badProd = await pedir('/api/catalog/branches/nearest?productId=no-valido');
+
+    expect(soloLat.status).toBe(400);
+    expect(latFuera.status).toBe(400);
+    expect(badProd.status).toBe(400);
+  });
+
+  it('responde 404 cuando el productId solicitado no existe o no está publicado', async () => {
+    productoFindOneMock.mockReturnValueOnce(consulta(null));
+
+    const { status } = await pedir(`/api/catalog/branches/nearest?productId=${ID_PROD}`);
+
+    expect(status).toBe(404);
+  });
+});

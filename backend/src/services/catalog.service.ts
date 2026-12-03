@@ -394,7 +394,7 @@ interface PromocionActivaResumen {
 }
 
 const calcularPorcentajeAhorro = (precioRegular: number, precioPromocional: number): number =>
-  Math.round(((precioRegular - precioPromocional) / precioRegular) * 100);
+  Math.max(1, Math.round(((precioRegular - precioPromocional) / precioRegular) * 100));
 
 const obtenerMejoresPromocionesPorProducto = async (
   productIds: unknown[],
@@ -631,13 +631,6 @@ export const listProductsByBranch = async (
     queryProductos.categoriaId = { $in: categoriasIds };
   }
 
-  if (filtros?.minPrice !== undefined || filtros?.maxPrice !== undefined) {
-    const rangoPrecio: Record<string, number> = {};
-    if (filtros.minPrice !== undefined) rangoPrecio.$gte = filtros.minPrice;
-    if (filtros.maxPrice !== undefined) rangoPrecio.$lte = filtros.maxPrice;
-    queryProductos.precio = rangoPrecio;
-  }
-
   const productos = await Producto.find(queryProductos)
     .select('nombre presentacion precio condicionVenta categoriaId imagenes')
     .sort(construirOrdenCatalogo(filtros?.sort))
@@ -657,7 +650,7 @@ export const listProductsByBranch = async (
 
   const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
 
-  const catalogo = productos.map((p): ProductoSucursalDTO => {
+  let catalogo = productos.map((p): ProductoSucursalDTO => {
     const existencia = existenciaPorProducto.get(String(p._id));
     const { disponible, estadoStock } = existencia
       ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
@@ -668,12 +661,13 @@ export const listProductsByBranch = async (
     const precioPromocional = tienePromoValida ? promo!.precioPromocional : null;
     const porcentajeDescuento =
       precioPromocional !== null ? calcularPorcentajeAhorro(p.precio, precioPromocional) : null;
+    const precioEfectivo = precioPromocional ?? p.precio;
 
     return {
       id: String(p._id),
       nombre: p.nombre,
       presentacion: p.presentacion,
-      precio: p.precio,
+      precio: precioEfectivo,
       precioRegular: p.precio,
       precioPromocional,
       porcentajeDescuento,
@@ -684,6 +678,19 @@ export const listProductsByBranch = async (
       estadoStock,
     };
   });
+
+  if (filtros?.minPrice !== undefined) {
+    catalogo = catalogo.filter((p) => p.precio >= filtros.minPrice!);
+  }
+  if (filtros?.maxPrice !== undefined) {
+    catalogo = catalogo.filter((p) => p.precio <= filtros.maxPrice!);
+  }
+
+  if (filtros?.sort === 'price_asc') {
+    catalogo.sort((a, b) => a.precio - b.precio || a.nombre.localeCompare(b.nombre, 'es'));
+  } else if (filtros?.sort === 'price_desc') {
+    catalogo.sort((a, b) => b.precio - a.precio || a.nombre.localeCompare(b.nombre, 'es'));
+  }
 
   return {
     sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
@@ -709,7 +716,7 @@ export const listOffersByBranch = async (branchId?: string): Promise<OfertasSucu
       throw new AppError('Sucursal no encontrada.', 404);
     }
   } else {
-    sucursal = await Sucursal.findOne({ activa: true }).select('nombre').lean();
+    sucursal = await Sucursal.findOne({ activa: true }).sort({ nombre: 1 }).select('nombre').lean();
   }
 
   const ahora = new Date();
@@ -1214,7 +1221,7 @@ export const listClientFavorites = async (
       throw new AppError('Sucursal no encontrada.', 404);
     }
   } else {
-    sucursal = await Sucursal.findOne({ activa: true }).select('nombre').lean();
+    sucursal = await Sucursal.findOne({ activa: true }).sort({ nombre: 1 }).select('nombre').lean();
   }
 
   const registros = await Favorito.find({ clienteId })
@@ -1325,17 +1332,24 @@ export const addClientFavorite = async (
     throw new AppError('Producto no encontrado.', 404);
   }
 
-  await Favorito.findOneAndUpdate(
-    { clienteId, productoId: producto._id },
-    {
-      $setOnInsert: {
-        clienteId,
-        productoId: producto._id,
-        fechaAgregado: new Date(),
+  try {
+    await Favorito.findOneAndUpdate(
+      { clienteId, productoId: producto._id },
+      {
+        $setOnInsert: {
+          clienteId,
+          productoId: producto._id,
+          fechaAgregado: new Date(),
+        },
       },
-    },
-    { upsert: true, new: true },
-  );
+      { upsert: true, new: true },
+    );
+  } catch (err) {
+    const mongoErr = err as { code?: number };
+    if (mongoErr?.code !== 11000) {
+      throw err;
+    }
+  }
 
   return {
     message: 'Producto agregado a tus favoritos.',

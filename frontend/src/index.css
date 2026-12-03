@@ -188,6 +188,12 @@ textarea {
   color: var(--head);
 }
 
+.btn-sm {
+  padding: 7px 14px;
+  font-size: 12px;
+  gap: 6px;
+}
+
 .btn-danger {
   background: var(--danger-bg);
   color: var(--danger-text);

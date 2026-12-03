@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -26,15 +27,17 @@ interface FavoritesContextValue {
   branchName: string | null;
   isFavorite: (productId: string) => boolean;
   isToggling: (productId: string) => boolean;
-  toggleFavorite: (productId: string) => Promise<{ ok: boolean; esFavorito?: boolean; error?: string }>;
-  refreshFavorites: () => Promise<void>;
+  toggleFavorite: (
+    productId: string,
+  ) => Promise<{ ok: boolean; esFavorito?: boolean; error?: string }>;
+  refreshFavorites: (options?: { silent?: boolean }) => Promise<void>;
 }
 
 const FavoritesContext = createContext<FavoritesContextValue | undefined>(undefined);
 
 export const FavoritesProvider = ({ children }: { children: ReactNode }) => {
   const { user } = useAuth();
-  const { selectedBranch, loading: loadingBranches } = useBranch();
+  const { selectedBranch, branchesLoading: loadingBranches } = useBranch();
 
   const isClient = Boolean(user && user.rol === Rol.CLIENTE);
 
@@ -44,29 +47,54 @@ export const FavoritesProvider = ({ children }: { children: ReactNode }) => {
   const [error, setError] = useState<string | null>(null);
   const [togglingIds, setTogglingIds] = useState<Set<string>>(() => new Set());
 
-  const refreshFavorites = useCallback(async () => {
-    if (!isClient) {
-      setFavorites([]);
-      setBranchName(null);
-      setError(null);
-      return;
-    }
+  const requestSeqRef = useRef<number>(0);
+  const togglingIdsRef = useRef<Set<string>>(new Set());
+  const favoriteIdsRef = useRef<Set<string>>(new Set());
 
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await getFavoritesRequest(selectedBranch?.id);
-      setFavorites(response.favoritos);
-      setBranchName(response.sucursal?.nombre ?? selectedBranch?.nombre ?? null);
-    } catch (err) {
-      setError(getApiErrorMessage(err, 'No se pudieron cargar tus favoritos.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [isClient, selectedBranch?.id, selectedBranch?.nombre]);
+  const favoriteIds = useMemo(() => {
+    const ids = new Set(favorites.map((item) => item.id));
+    favoriteIdsRef.current = ids;
+    return ids;
+  }, [favorites]);
+
+  const refreshFavorites = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const seq = ++requestSeqRef.current;
+
+      if (!isClient) {
+        setFavorites([]);
+        setBranchName(null);
+        setError(null);
+        setLoading(false);
+        return;
+      }
+
+      if (!options?.silent) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const response = await getFavoritesRequest(selectedBranch?.id);
+        if (seq !== requestSeqRef.current) return;
+        setFavorites(response.favoritos);
+        setBranchName(response.sucursal?.nombre ?? selectedBranch?.nombre ?? null);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        setError(getApiErrorMessage(err, 'No se pudieron cargar tus favoritos.'));
+      } finally {
+        if (seq === requestSeqRef.current && !options?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [isClient, selectedBranch?.id, selectedBranch?.nombre],
+  );
 
   useEffect(() => {
     if (!isClient) {
+      requestSeqRef.current += 1;
+      togglingIdsRef.current.clear();
+      setTogglingIds(new Set());
       setFavorites([]);
       setBranchName(null);
       setError(null);
@@ -76,8 +104,6 @@ export const FavoritesProvider = ({ children }: { children: ReactNode }) => {
     if (loadingBranches) return;
     void refreshFavorites();
   }, [isClient, loadingBranches, refreshFavorites]);
-
-  const favoriteIds = useMemo(() => new Set(favorites.map((item) => item.id)), [favorites]);
 
   const isFavorite = useCallback(
     (productId: string) => favoriteIds.has(productId),
@@ -100,23 +126,25 @@ export const FavoritesProvider = ({ children }: { children: ReactNode }) => {
         };
       }
 
-      if (togglingIds.has(productId)) {
+      if (togglingIdsRef.current.has(productId)) {
         return { ok: false };
       }
 
-      const currentlyFavorite = favoriteIds.has(productId);
-      setTogglingIds((prev) => new Set(prev).add(productId));
+      const currentlyFavorite = favoriteIdsRef.current.has(productId);
+      togglingIdsRef.current.add(productId);
+      setTogglingIds(new Set(togglingIdsRef.current));
 
       try {
         if (currentlyFavorite) {
           await removeFavoriteRequest(productId);
+          // Invalida cualquier GET previo en vuelo para que no resucite el favorito recién quitado
+          requestSeqRef.current += 1;
           setFavorites((prev) => prev.filter((item) => item.id !== productId));
           return { ok: true, esFavorito: false };
         }
 
         await addFavoriteRequest(productId);
-        // Recargamos la lista completa para tener los datos actualizados en Mis Favoritos
-        await refreshFavorites();
+        await refreshFavorites({ silent: true });
         return { ok: true, esFavorito: true };
       } catch (err) {
         return {
@@ -124,14 +152,11 @@ export const FavoritesProvider = ({ children }: { children: ReactNode }) => {
           error: getApiErrorMessage(err, 'No se pudo actualizar tus favoritos.'),
         };
       } finally {
-        setTogglingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(productId);
-          return next;
-        });
+        togglingIdsRef.current.delete(productId);
+        setTogglingIds(new Set(togglingIdsRef.current));
       }
     },
-    [favoriteIds, isClient, refreshFavorites, togglingIds],
+    [isClient, refreshFavorites],
   );
 
   const value = useMemo<FavoritesContextValue>(

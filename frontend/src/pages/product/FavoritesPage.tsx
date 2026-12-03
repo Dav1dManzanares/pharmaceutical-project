@@ -24,6 +24,7 @@ export const FavoritesPage = () => {
   const [cartFeedback, setCartFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
+    showCartLink?: boolean;
   } | null>(null);
 
   const activeBranchName = branchName ?? selectedBranch?.nombre ?? null;
@@ -50,18 +51,21 @@ export const FavoritesPage = () => {
     setAddingProductId(product.id);
     try {
       await addCartItemRequest({
-        sucursalId: selectedBranch.id,
+        branchId: selectedBranch.id,
         productoId: product.id,
         cantidad: 1,
       });
       setCartFeedback({
         type: 'success',
         message: `Se agregó "${product.nombre}" a tu carrito en ${selectedBranch.nombre}.`,
+        showCartLink: true,
       });
     } catch (err) {
+      const msg = getApiErrorMessage(err, 'No se pudo agregar el producto al carrito.');
       setCartFeedback({
         type: 'error',
-        message: getApiErrorMessage(err, 'No se pudo agregar el producto al carrito.'),
+        message: msg,
+        showCartLink: msg.toLowerCase().includes('carrito') || msg.toLowerCase().includes('sucursal'),
       });
     } finally {
       setAddingProductId(null);
@@ -153,7 +157,7 @@ export const FavoritesPage = () => {
             )}
             <span>{cartFeedback.message}</span>
           </div>
-          {cartFeedback.type === 'success' && (
+          {cartFeedback.showCartLink && (
             <Link to="/carrito" className="btn btn-sm">
               <ShoppingCart size={13} />
               <span>Ver carrito</span>

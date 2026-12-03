@@ -525,6 +525,7 @@ export const splitBranchSchedule = (horario: string): BranchScheduleBreakdown =>
 
 export interface CatalogOfferItem extends ProductCardDTO {
   promocionId: string;
+  categoriaId?: string;
   precioPromocional: number;
   porcentajeDescuento: number;
   fechaInicio: string;
@@ -608,6 +609,7 @@ export const getCatalogOffersRequest = async (
 export type RelatedMatchCriteria = 'COMPONENTE_ACTIVO' | 'CATEGORIA';
 
 export interface RelatedProductItem extends ProductCardDTO {
+  categoriaId?: string;
   componentesActivos: string;
   criterioRelacion: RelatedMatchCriteria;
 }
@@ -692,6 +694,7 @@ export const getRelatedProductsRequest = async (
 };
 
 export interface FavoriteProductItem extends ProductCardDTO {
+  categoriaId?: string;
   fechaAgregado: string;
 }
 

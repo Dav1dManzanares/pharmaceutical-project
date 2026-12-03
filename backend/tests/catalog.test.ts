@@ -786,40 +786,111 @@ describe('HU-07 · Árbol de categorías y filtro categoryId', () => {
 // ===========================================================================
 
 describe('HU-10 · Rango de precios y ordenamiento en catálogo', () => {
-  it('filtra por minPrice y maxPrice y ordena ascendente con sort=price_asc', async () => {
-    const prodQuery = consulta([]);
+  it('filtra por minPrice y maxPrice y ordena ascendente con sort=price_asc considerando precio promocional vigente', async () => {
+    const prodQuery = consulta([
+      {
+        _id: '6b0e7441d09e1708b7e8d401',
+        nombre: 'Producto Caro en Oferta',
+        presentacion: 'Caja x 10',
+        precio: 12,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d402',
+        nombre: 'Producto Regular Medio',
+        presentacion: 'Caja x 10',
+        precio: 6,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d403',
+        nombre: 'Producto Fuera de Rango',
+        presentacion: 'Caja x 10',
+        precio: 15,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+    ]);
     findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
     productoFindMock.mockReturnValueOnce(prodQuery);
     existenciaFindMock.mockReturnValueOnce(consulta([]));
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d499',
+          productoId: '6b0e7441d09e1708b7e8d401',
+          precioPromocional: 5.5,
+          fechaInicio: new Date('2026-12-01T00:00:00.000Z'),
+          fechaFin: new Date('2026-12-31T23:59:59.000Z'),
+        },
+      ]),
+    );
 
-    const { status } = await pedir(
+    const { status, cuerpo } = await pedir(
       `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=3&maxPrice=8.5&sort=price_asc`,
     );
 
     expect(status).toBe(200);
-    expect(productoFindMock).toHaveBeenCalledWith({
-      estado: EstadoProducto.PUBLICADO,
-      precio: { $gte: 3, $lte: 8.5 },
-    });
     expect(prodQuery.sort).toHaveBeenCalledWith({ precio: 1, nombre: 1 });
+    const productos = cuerpo.productos as Array<{ id: string; precio: number }>;
+    // Producto 401 ($12 regular -> $5.50 promo) entra en <= 8.5 y va antes que 402 ($6)
+    expect(productos.map((p) => p.id)).toEqual([
+      '6b0e7441d09e1708b7e8d401',
+      '6b0e7441d09e1708b7e8d402',
+    ]);
+    expect(productos[0].precio).toBe(5.5);
   });
 
   it('ordena descendente con sort=price_desc y soporta solo minPrice', async () => {
-    const prodQuery = consulta([]);
+    const prodQuery = consulta([
+      {
+        _id: '6b0e7441d09e1708b7e8d411',
+        nombre: 'Producto Bajo',
+        presentacion: 'Caja x 10',
+        precio: 3,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d412',
+        nombre: 'Producto Medio',
+        presentacion: 'Caja x 10',
+        precio: 6,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d413',
+        nombre: 'Producto Alto',
+        presentacion: 'Caja x 10',
+        precio: 9,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+    ]);
     findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
     productoFindMock.mockReturnValueOnce(prodQuery);
     existenciaFindMock.mockReturnValueOnce(consulta([]));
 
-    const { status } = await pedir(
+    const { status, cuerpo } = await pedir(
       `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=5&sort=price_desc`,
     );
 
     expect(status).toBe(200);
-    expect(productoFindMock).toHaveBeenCalledWith({
-      estado: EstadoProducto.PUBLICADO,
-      precio: { $gte: 5 },
-    });
     expect(prodQuery.sort).toHaveBeenCalledWith({ precio: -1, nombre: 1 });
+    const productos = cuerpo.productos as Array<{ id: string; precio: number }>;
+    expect(productos.map((p) => p.id)).toEqual([
+      '6b0e7441d09e1708b7e8d413',
+      '6b0e7441d09e1708b7e8d412',
+    ]);
   });
 
   it('rechaza con 400 cuando minPrice > maxPrice', async () => {

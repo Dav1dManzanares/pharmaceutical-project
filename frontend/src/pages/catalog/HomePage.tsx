@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
@@ -31,8 +31,9 @@ import {
 
 export const HomePage = () => {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const { selectedBranch, loading: loadingBranches } = useBranch();
+  const location = useLocation();
+  const { user, loading: authLoading } = useAuth();
+  const { selectedBranch, branchesLoading: loadingBranches } = useBranch();
 
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
@@ -45,6 +46,7 @@ export const HomePage = () => {
   const [cartFeedback, setCartFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
+    showCartLink?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -107,8 +109,10 @@ export const HomePage = () => {
       return;
     }
 
+    if (authLoading) return;
+
     if (!user) {
-      navigate('/login');
+      navigate('/login', { state: { from: location.pathname + location.search } });
       return;
     }
 
@@ -131,18 +135,21 @@ export const HomePage = () => {
     setAddingProductId(product.id);
     try {
       await addCartItemRequest({
-        sucursalId: selectedBranch.id,
+        branchId: selectedBranch.id,
         productoId: product.id,
         cantidad: 1,
       });
       setCartFeedback({
         type: 'success',
         message: `Se agregó "${product.nombre}" en oferta a tu carrito.`,
+        showCartLink: true,
       });
     } catch (err) {
+      const msg = getApiErrorMessage(err, 'No se pudo agregar el producto al carrito.');
       setCartFeedback({
         type: 'error',
-        message: getApiErrorMessage(err, 'No se pudo agregar el producto al carrito.'),
+        message: msg,
+        showCartLink: msg.toLowerCase().includes('carrito') || msg.toLowerCase().includes('sucursal'),
       });
     } finally {
       setAddingProductId(null);
@@ -258,7 +265,7 @@ export const HomePage = () => {
               )}
               <span>{cartFeedback.message}</span>
             </div>
-            {cartFeedback.type === 'success' && (
+            {cartFeedback.showCartLink && (
               <Link to="/carrito" className="btn btn-sm">
                 <ShoppingCart size={13} />
                 <span>Ver carrito</span>

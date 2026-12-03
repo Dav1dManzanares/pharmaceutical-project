@@ -54,7 +54,7 @@ export const ProductDetailPage = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { isFavorite, isToggling, toggleFavorite } = useFavorites();
   const {
     selectedBranch,
@@ -70,7 +70,11 @@ export const ProductDetailPage = () => {
   const [adding, setAdding] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [stockWarning, setStockWarning] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    ok: boolean;
+    text: string;
+    linkTo?: { to: string; label: string };
+  } | null>(null);
 
   const [otherBranches, setOtherBranches] = useState<NearestBranchDTO[]>([]);
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
@@ -85,14 +89,17 @@ export const ProductDetailPage = () => {
   const [loadingRelated, setLoadingRelated] = useState<boolean>(false);
   const [relatedError, setRelatedError] = useState<string | null>(null);
   const [addingRelatedId, setAddingRelatedId] = useState<string | null>(null);
-  const [relatedFeedback, setRelatedFeedback] = useState<{ ok: boolean; text: string } | null>(
-    null,
-  );
+  const [relatedFeedback, setRelatedFeedback] = useState<{
+    ok: boolean;
+    text: string;
+    showCartLink?: boolean;
+  } | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setCopiedLink(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -254,6 +261,8 @@ export const ProductDetailPage = () => {
       return;
     }
 
+    if (authLoading) return;
+
     if (!user) {
       navigate('/login', { state: { from: location.pathname } });
       return;
@@ -278,18 +287,21 @@ export const ProductDetailPage = () => {
     setAddingRelatedId(item.id);
     try {
       await addCartItemRequest({
-        sucursalId: selectedBranch.id,
+        branchId: selectedBranch.id,
         productoId: item.id,
         cantidad: 1,
       });
       setRelatedFeedback({
         ok: true,
         text: `Se agregó "${item.nombre}" a tu carrito en ${selectedBranch.nombre}.`,
+        showCartLink: true,
       });
     } catch (err) {
+      const msg = getApiErrorMessage(err, 'No se pudo agregar el producto alternativo al carrito.');
       setRelatedFeedback({
         ok: false,
-        text: getApiErrorMessage(err, 'No se pudo agregar el producto alternativo al carrito.'),
+        text: msg,
+        showCartLink: msg.toLowerCase().includes('carrito') || msg.toLowerCase().includes('sucursal'),
       });
     } finally {
       setAddingRelatedId(null);
@@ -333,7 +345,7 @@ export const ProductDetailPage = () => {
   };
 
   const handleAddToCart = async () => {
-    if (!producto || !selectedBranch) return;
+    if (!producto || !selectedBranch || authLoading) return;
 
     if (!user) {
       navigate('/login', { state: { from: location.pathname } });
@@ -374,11 +386,17 @@ export const ProductDetailPage = () => {
       setFeedback({
         ok: true,
         text: `Se agregó "${producto.nombre}" (${cantidad} ${cantidad === 1 ? 'unidad' : 'unidades'}) a tu carrito.`,
+        linkTo: { to: '/carrito', label: 'Ir a revisar mi carrito →' },
       });
     } catch (err) {
+      const msg = getApiErrorMessage(err, 'No se pudo agregar el medicamento al carrito.');
       setFeedback({
         ok: false,
-        text: getApiErrorMessage(err, 'No se pudo agregar el medicamento al carrito.'),
+        text: msg,
+        linkTo:
+          msg.toLowerCase().includes('carrito') || msg.toLowerCase().includes('sucursal')
+            ? { to: '/carrito', label: 'Ir a revisar mi carrito →' }
+            : undefined,
       });
     } finally {
       setAdding(false);
@@ -438,7 +456,8 @@ export const ProductDetailPage = () => {
   const precioFinal =
     producto.precioVigente ?? producto.precioPromocional ?? producto.precioRegular;
 
-  const shareUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const shareUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/producto/${producto.id}` : '';
   const shareText = `Mira ${producto.nombre} (${producto.presentacion}) a ${formatCurrency(precioFinal)} en Farmacia La Bendición: ${shareUrl}`;
   const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
   const facebookShareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
@@ -609,6 +628,7 @@ export const ProductDetailPage = () => {
                 }}
                 disabled={isToggling(producto.id)}
                 onClick={async () => {
+                  if (authLoading) return;
                   if (!user) {
                     navigate('/login', { state: { from: location.pathname } });
                     return;
@@ -620,6 +640,9 @@ export const ProductDetailPage = () => {
                       text: res.esFavorito
                         ? 'Producto guardado en "Mis Favoritos".'
                         : 'Producto eliminado de "Mis Favoritos".',
+                      linkTo: res.esFavorito
+                        ? { to: '/favoritos', label: 'Ver Mis Favoritos →' }
+                        : undefined,
                     });
                   } else if (res.error) {
                     setFeedback({ ok: false, text: res.error });
@@ -742,10 +765,10 @@ export const ProductDetailPage = () => {
               )}
               <div>
                 <div>{feedback.text}</div>
-                {feedback.ok && (
+                {feedback.linkTo && (
                   <div style={{ marginTop: 8 }}>
-                    <Link to="/carrito" className="link-accent">
-                      Ir a revisar mi carrito →
+                    <Link to={feedback.linkTo.to} className="link-accent">
+                      {feedback.linkTo.label}
                     </Link>
                   </div>
                 )}
@@ -1187,7 +1210,7 @@ export const ProductDetailPage = () => {
                   )}
                   <span>{relatedFeedback.text}</span>
                 </div>
-                {relatedFeedback.ok && (
+                {relatedFeedback.showCartLink && (
                   <Link to="/carrito" className="btn btn-sm">
                     <ShoppingCart size={13} />
                     <span>Ver carrito</span>

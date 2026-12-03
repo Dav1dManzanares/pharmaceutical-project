@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   FileWarning,
   Heart,
   LocateFixed,
   Lock,
+  Mail,
   MapPin,
+  MessageCircle,
   Minus,
   PackageCheck,
   Plus,
   Search,
+  Share2,
   ShieldCheck,
   ShoppingCart,
   Sparkles,
@@ -83,6 +88,17 @@ export const ProductDetailPage = () => {
   const [relatedFeedback, setRelatedFeedback] = useState<{ ok: boolean; text: string } | null>(
     null,
   );
+  const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCopiedLink(false);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, [id]);
 
   const loadNearestBranchesForProduct = useCallback(async () => {
     if (!id) return;
@@ -422,6 +438,55 @@ export const ProductDetailPage = () => {
   const precioFinal =
     producto.precioVigente ?? producto.precioPromocional ?? producto.precioRegular;
 
+  const shareUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const shareText = `Mira ${producto.nombre} (${producto.presentacion}) a ${formatCurrency(precioFinal)} en Farmacia La Bendición: ${shareUrl}`;
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+  const facebookShareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
+  const emailShareUrl = `mailto:?subject=${encodeURIComponent(`${producto.nombre} — Farmacia La Bendición`)}&body=${encodeURIComponent(shareText)}`;
+
+  const handleCopyProductLink = async () => {
+    const copyWithFallback = (): boolean => {
+      const tempInput = document.createElement('textarea');
+      tempInput.value = shareUrl;
+      tempInput.style.position = 'fixed';
+      tempInput.style.opacity = '0';
+      document.body.appendChild(tempInput);
+      tempInput.focus();
+      tempInput.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(tempInput);
+      return ok;
+    };
+
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+        } catch {
+          if (!copyWithFallback()) {
+            throw new Error('copy-failed');
+          }
+        }
+      } else if (!copyWithFallback()) {
+        throw new Error('copy-failed');
+      }
+
+      setFeedback(null);
+      setCopiedLink(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+      }, 2800);
+    } catch {
+      setFeedback({
+        ok: false,
+        text: 'No se pudo copiar el enlace automáticamente. Puedes copiarlo desde la barra de direcciones.',
+      });
+    }
+  };
+
   return (
     <section style={{ maxWidth: 1080, margin: '0 auto', padding: '24px 16px' }}>
       <div style={{ marginBottom: 16 }}>
@@ -751,6 +816,68 @@ export const ProductDetailPage = () => {
               </button>
             </div>
           )}
+
+          {/* HU-14: Compartir producto en WhatsApp, Facebook, Email o copiar enlace */}
+          <div
+            style={{
+              borderTop: '1px solid rgba(0, 0, 0, 0.08)',
+              paddingTop: 14,
+              marginBottom: 18,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 700,
+                color: 'var(--head)',
+                marginBottom: 10,
+              }}
+            >
+              <Share2 size={14} />
+              <span>Compartir producto</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <a
+                href={whatsappShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft btn-sm"
+                aria-label="Compartir en WhatsApp"
+              >
+                <MessageCircle size={14} />
+                <span>WhatsApp</span>
+              </a>
+              <a
+                href={facebookShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft btn-sm"
+                aria-label="Compartir en Facebook"
+              >
+                <Share2 size={14} />
+                <span>Facebook</span>
+              </a>
+              <a
+                href={emailShareUrl}
+                className="btn btn-soft btn-sm"
+                aria-label="Compartir por Email"
+              >
+                <Mail size={14} />
+                <span>Email</span>
+              </a>
+              <button
+                type="button"
+                className={`btn btn-sm ${copiedLink ? 'btn-lime' : 'btn-soft'}`}
+                onClick={() => void handleCopyProductLink()}
+              >
+                {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedLink ? 'Enlace copiado' : 'Copiar enlace'}</span>
+              </button>
+            </div>
+          </div>
 
           <div
             style={{

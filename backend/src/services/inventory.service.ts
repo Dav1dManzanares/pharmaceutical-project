@@ -1,12 +1,15 @@
 import mongoose from 'mongoose';
 import { AppError } from '../middlewares/error.middleware.js';
+import { AlertaStock } from '../models/AlertaStock.model.js';
 import { Categoria } from '../models/Categoria.model.js';
 import { Existencia } from '../models/Existencia.model.js';
 import { MovimientoInventario } from '../models/MovimientoInventario.model.js';
 import { Producto, type IProducto } from '../models/Producto.model.js';
+import { Promocion, type IPromocion } from '../models/Promocion.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
 import {
   type CondicionVenta,
+  EstadoAlerta,
   EstadoProducto,
   TipoMovimiento,
 } from '../types/enums.js';
@@ -389,7 +392,7 @@ export const createInventoryProduct = async (
   });
 
   if (existenciasInput.length > 0) {
-    await Existencia.insertMany(
+    const createdStocks = await Existencia.insertMany(
       existenciasInput.map((item) => ({
         productoId: producto._id,
         sucursalId: item.sucursalId,
@@ -398,6 +401,9 @@ export const createInventoryProduct = async (
         umbralMinimo: item.umbralMinimo,
       })),
     );
+    for (const stockDoc of createdStocks) {
+      await evaluateStockAlert(stockDoc);
+    }
   }
 
   const product = await buildProductDTO(producto);
@@ -463,7 +469,7 @@ export const updateInventoryProduct = async (
 
   if (existenciasInput !== undefined) {
     for (const item of existenciasInput) {
-      await Existencia.findOneAndUpdate(
+      const updatedStock = await Existencia.findOneAndUpdate(
         { productoId: producto._id, sucursalId: item.sucursalId },
         {
           $set: {
@@ -478,6 +484,9 @@ export const updateInventoryProduct = async (
         },
         { upsert: true, new: true },
       );
+      if (updatedStock) {
+        await evaluateStockAlert(updatedStock);
+      }
     }
   }
 
@@ -653,6 +662,9 @@ export const registerStockMovement = async (
   existencia.cantidad = nuevaCantidad;
   await existencia.save();
 
+  // HU-19: evaluar umbral mínimo y crear/mantener o atender alerta de stock
+  await evaluateStockAlert(existencia);
+
   const movimiento = await MovimientoInventario.create({
     existenciaId: existencia._id,
     productoId: existencia.productoId,
@@ -767,4 +779,485 @@ export const listBranchStockMovements = async (
     }));
 
   return { branch, movements };
+};
+
+// ============================================================================
+// HU-19: Alertas de stock bajo por sucursal (Empleado + función reutilizable)
+// ============================================================================
+
+export interface StockAlertEvaluationInput {
+  _id: mongoose.Types.ObjectId | string;
+  productoId: mongoose.Types.ObjectId | string;
+  sucursalId: mongoose.Types.ObjectId | string;
+  cantidad: number;
+  reservada: number;
+  umbralMinimo: number;
+}
+
+export interface StockAlertEvaluationResult {
+  action: 'CREATED' | 'KEPT' | 'RESOLVED' | 'NONE';
+  disponible: number;
+  umbralMinimo: number;
+}
+
+export interface StockAlertDTO {
+  id: string;
+  existenciaId: string;
+  productoId: string;
+  productoNombre: string;
+  presentacion: string;
+  categoriaNombre: string;
+  sucursalId: string;
+  cantidad: number;
+  reservada: number;
+  disponible: number;
+  umbralMinimo: number;
+  faltante: number;
+  fechaCreacion: string;
+  updatedAt: string;
+  estado: EstadoAlerta;
+}
+
+/**
+ * Función reutilizable (HU-19 / cierre Parte 2):
+ * Evalúa si `disponible <= umbralMinimo` para una existencia:
+ * - Si está en o por debajo del umbral, crea o mantiene una única AlertaStock en estado PENDIENTE.
+ * - Si supera el umbral, cambia automáticamente las alertas PENDIENTE a ATENDIDA.
+ */
+export const evaluateStockAlert = async (
+  existencia: StockAlertEvaluationInput,
+): Promise<StockAlertEvaluationResult> => {
+  const disponible = calcularDisponible(existencia.cantidad, existencia.reservada);
+
+  if (disponible <= existencia.umbralMinimo) {
+    const existingPending = await AlertaStock.findOne({
+      productoId: existencia.productoId,
+      sucursalId: existencia.sucursalId,
+      estado: EstadoAlerta.PENDIENTE,
+    }).select('_id');
+
+    if (existingPending) {
+      return {
+        action: 'KEPT',
+        disponible,
+        umbralMinimo: existencia.umbralMinimo,
+      };
+    }
+
+    await AlertaStock.create({
+      existenciaId: existencia._id,
+      productoId: existencia.productoId,
+      sucursalId: existencia.sucursalId,
+      fechaCreacion: new Date(),
+      estado: EstadoAlerta.PENDIENTE,
+    });
+
+    return {
+      action: 'CREATED',
+      disponible,
+      umbralMinimo: existencia.umbralMinimo,
+    };
+  }
+
+  const resolved = await AlertaStock.updateMany(
+    {
+      productoId: existencia.productoId,
+      sucursalId: existencia.sucursalId,
+      estado: EstadoAlerta.PENDIENTE,
+    },
+    { $set: { estado: EstadoAlerta.ATENDIDA } },
+  );
+
+  return {
+    action: resolved.modifiedCount > 0 ? 'RESOLVED' : 'NONE',
+    disponible,
+    umbralMinimo: existencia.umbralMinimo,
+  };
+};
+
+/**
+ * Wrapper práctico para invocar desde otros módulos (ej. orders.service.ts)
+ * pasando únicamente productoId y sucursalId.
+ */
+export const evaluateStockAlertForProductBranch = async (
+  productoId: mongoose.Types.ObjectId | string,
+  sucursalId: mongoose.Types.ObjectId | string,
+): Promise<StockAlertEvaluationResult | null> => {
+  const existencia = await Existencia.findOne({ productoId, sucursalId }).lean();
+  if (!existencia) return null;
+  return evaluateStockAlert(existencia);
+};
+
+export const listBranchStockAlerts = async (
+  sucursalId: string | null,
+  estadoFilter?: EstadoAlerta,
+): Promise<{ branch: InventoryBranchDTO; alerts: StockAlertDTO[] }> => {
+  const branch = await assertEmployeeBranch(sucursalId);
+
+  // Sincronizar alertas con las existencias reales de la sucursal (incluye datos seed o cambios externos)
+  const existencias = await Existencia.find({ sucursalId: branch.id }).lean();
+  for (const ex of existencias) {
+    await evaluateStockAlert(ex);
+  }
+
+  const query: Record<string, unknown> = { sucursalId: branch.id };
+  if (estadoFilter) {
+    query.estado = estadoFilter;
+  }
+
+  const [alertDocs, categories] = await Promise.all([
+    AlertaStock.find(query)
+      .sort({ fechaCreacion: -1, createdAt: -1 })
+      .populate<{
+        productoId: {
+          _id: mongoose.Types.ObjectId;
+          nombre: string;
+          presentacion: string;
+          categoriaId: mongoose.Types.ObjectId;
+        } | null;
+      }>('productoId', 'nombre presentacion categoriaId')
+      .populate<{
+        existenciaId: {
+          _id: mongoose.Types.ObjectId;
+          cantidad: number;
+          reservada: number;
+          umbralMinimo: number;
+        } | null;
+      }>('existenciaId', 'cantidad reservada umbralMinimo')
+      .lean(),
+    buildCategoriesList(),
+  ]);
+
+  const categoryLabelMap = new Map(categories.map((cat) => [cat.id, cat.etiqueta]));
+
+  const alerts: StockAlertDTO[] = alertDocs
+    .filter((doc) => doc.productoId !== null && doc.existenciaId !== null)
+    .map((doc) => {
+      const prod = doc.productoId!;
+      const ex = doc.existenciaId!;
+      const disponible = calcularDisponible(ex.cantidad, ex.reservada);
+      const faltante = Math.max(0, ex.umbralMinimo - disponible + 1);
+
+      return {
+        id: doc._id.toString(),
+        existenciaId: ex._id.toString(),
+        productoId: prod._id.toString(),
+        productoNombre: prod.nombre,
+        presentacion: prod.presentacion,
+        categoriaNombre: categoryLabelMap.get(prod.categoriaId.toString()) ?? 'Sin categoría',
+        sucursalId: branch.id,
+        cantidad: ex.cantidad,
+        reservada: ex.reservada,
+        disponible,
+        umbralMinimo: ex.umbralMinimo,
+        faltante: disponible <= ex.umbralMinimo ? faltante : 0,
+        fechaCreacion: doc.fechaCreacion.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+        estado: doc.estado,
+      };
+    })
+    .sort((a, b) => {
+      if (a.estado !== b.estado) {
+        return a.estado === EstadoAlerta.PENDIENTE ? -1 : 1;
+      }
+      if (a.estado === EstadoAlerta.PENDIENTE && a.disponible !== b.disponible) {
+        return a.disponible - b.disponible;
+      }
+      return new Date(b.fechaCreacion).getTime() - new Date(a.fechaCreacion).getTime();
+    });
+
+  return { branch, alerts };
+};
+
+// ============================================================================
+// HU-25: Gestión de promociones (Propietario)
+// ============================================================================
+
+export interface PromotionInput {
+  productoId: string;
+  precioPromocional: number;
+  fechaInicio: string;
+  fechaFin: string;
+}
+
+export interface PromotionProductOptionDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  precio: number;
+  estado: EstadoProducto;
+}
+
+export type PromotionValidityStatus = 'VIGENTE' | 'PROGRAMADA' | 'EXPIRADA' | 'FINALIZADA';
+
+export interface InventoryPromotionDTO {
+  id: string;
+  productoId: string;
+  productoNombre: string;
+  presentacion: string;
+  precioRegular: number;
+  precioPromocional: number;
+  porcentajeDescuento: number;
+  fechaInicio: string;
+  fechaFin: string;
+  activa: boolean;
+  estadoVigencia: PromotionValidityStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export const parsePromotionDate = (raw: string, bound: 'start' | 'end'): Date => {
+  const trimmed = raw.trim();
+  const date = DATE_ONLY_REGEX.test(trimmed)
+    ? new Date(`${trimmed}${bound === 'start' ? 'T00:00:00.000-06:00' : 'T23:59:59.999-06:00'}`)
+    : new Date(trimmed);
+
+  if (Number.isNaN(date.getTime())) {
+    throw new AppError('El formato de fecha proporcionado no es válido.', 400);
+  }
+  return date;
+};
+
+export const calcularPorcentajeDescuento = (
+  precioRegular: number,
+  precioPromocional: number,
+): number => {
+  if (precioRegular <= 0 || precioPromocional >= precioRegular) return 0;
+  return Math.round(((precioRegular - precioPromocional) / precioRegular) * 100);
+};
+
+export const haySolapamientoFechas = (
+  inicioA: Date,
+  finA: Date,
+  inicioB: Date,
+  finB: Date,
+): boolean => {
+  return inicioA.getTime() <= finB.getTime() && finA.getTime() >= inicioB.getTime();
+};
+
+export const determinarEstadoVigenciaPromocion = (
+  activa: boolean,
+  fechaInicio: Date,
+  fechaFin: Date,
+  now = new Date(),
+): PromotionValidityStatus => {
+  if (!activa) return 'FINALIZADA';
+  const nowTime = now.getTime();
+  if (nowTime < fechaInicio.getTime()) return 'PROGRAMADA';
+  if (nowTime > fechaFin.getTime()) return 'EXPIRADA';
+  return 'VIGENTE';
+};
+
+const assertNoOverlappingPromotion = async (
+  productoId: string,
+  fechaInicio: Date,
+  fechaFin: Date,
+  excludePromotionId?: string,
+): Promise<void> => {
+  const query: Record<string, unknown> = {
+    productoId,
+    activa: true,
+    fechaInicio: { $lte: fechaFin },
+    fechaFin: { $gte: fechaInicio },
+  };
+
+  if (excludePromotionId) {
+    query._id = { $ne: new mongoose.Types.ObjectId(excludePromotionId) };
+  }
+
+  const overlapping = await Promocion.findOne(query).select('_id fechaInicio fechaFin').lean();
+  if (overlapping) {
+    throw new AppError(
+      'El producto ya tiene otra promoción activa cuyas fechas se solapan con el período indicado.',
+      409,
+    );
+  }
+};
+
+const formatPromotionDTO = (
+  promo: Pick<
+    IPromocion,
+    '_id' | 'precioPromocional' | 'fechaInicio' | 'fechaFin' | 'activa' | 'createdAt' | 'updatedAt'
+  >,
+  producto: { _id: mongoose.Types.ObjectId; nombre: string; presentacion: string; precio: number },
+  now = new Date(),
+): InventoryPromotionDTO => {
+  const precioPromocional = Math.round(promo.precioPromocional * 100) / 100;
+  return {
+    id: promo._id.toString(),
+    productoId: producto._id.toString(),
+    productoNombre: producto.nombre,
+    presentacion: producto.presentacion,
+    precioRegular: producto.precio,
+    precioPromocional,
+    porcentajeDescuento: calcularPorcentajeDescuento(producto.precio, precioPromocional),
+    fechaInicio: promo.fechaInicio.toISOString(),
+    fechaFin: promo.fechaFin.toISOString(),
+    activa: promo.activa,
+    estadoVigencia: determinarEstadoVigenciaPromocion(
+      promo.activa,
+      promo.fechaInicio,
+      promo.fechaFin,
+      now,
+    ),
+    createdAt: promo.createdAt.toISOString(),
+    updatedAt: promo.updatedAt.toISOString(),
+  };
+};
+
+export const listInventoryPromotions = async (): Promise<{
+  promotions: InventoryPromotionDTO[];
+  products: PromotionProductOptionDTO[];
+}> => {
+  const [promociones, productos] = await Promise.all([
+    Promocion.find()
+      .sort({ activa: -1, fechaInicio: -1, createdAt: -1 })
+      .populate<{
+        productoId: {
+          _id: mongoose.Types.ObjectId;
+          nombre: string;
+          presentacion: string;
+          precio: number;
+        } | null;
+      }>('productoId', 'nombre presentacion precio')
+      .lean(),
+    Producto.find().sort({ nombre: 1 }).select('nombre presentacion precio estado').lean(),
+  ]);
+
+  const now = new Date();
+  const promotions: InventoryPromotionDTO[] = promociones
+    .filter((promo) => promo.productoId !== null)
+    .map((promo) => formatPromotionDTO(promo, promo.productoId!, now));
+
+  const products: PromotionProductOptionDTO[] = productos.map((prod) => ({
+    id: prod._id.toString(),
+    nombre: prod.nombre,
+    presentacion: prod.presentacion,
+    precio: prod.precio,
+    estado: prod.estado,
+  }));
+
+  return { promotions, products };
+};
+
+export const createInventoryPromotion = async (
+  input: PromotionInput,
+): Promise<{ message: string; promotion: InventoryPromotionDTO }> => {
+  assertValidObjectId(input.productoId, 'producto');
+
+  const producto = await Producto.findById(input.productoId)
+    .select('nombre presentacion precio')
+    .lean();
+  if (!producto) {
+    throw new AppError('El producto seleccionado no existe.', 404);
+  }
+
+  if (input.precioPromocional <= 0 || input.precioPromocional >= producto.precio) {
+    throw new AppError(
+      `El precio promocional debe ser mayor a 0 y menor al precio regular ($${producto.precio.toFixed(2)}).`,
+      400,
+    );
+  }
+
+  const fechaInicio = parsePromotionDate(input.fechaInicio, 'start');
+  const fechaFin = parsePromotionDate(input.fechaFin, 'end');
+  if (fechaInicio.getTime() > fechaFin.getTime()) {
+    throw new AppError('La fecha de inicio debe ser menor o igual a la fecha de fin.', 400);
+  }
+
+  await assertNoOverlappingPromotion(input.productoId, fechaInicio, fechaFin);
+
+  const promocion = await Promocion.create({
+    productoId: producto._id,
+    precioPromocional: Math.round(input.precioPromocional * 100) / 100,
+    fechaInicio,
+    fechaFin,
+    activa: true,
+  });
+
+  return {
+    message: 'Promoción creada correctamente.',
+    promotion: formatPromotionDTO(promocion, producto),
+  };
+};
+
+export const updateInventoryPromotion = async (
+  promotionId: string,
+  input: PromotionInput,
+): Promise<{ message: string; promotion: InventoryPromotionDTO }> => {
+  assertValidObjectId(promotionId, 'promoción');
+  assertValidObjectId(input.productoId, 'producto');
+
+  const promocion = await Promocion.findById(promotionId);
+  if (!promocion) {
+    throw new AppError('Promoción no encontrada.', 404);
+  }
+
+  const producto = await Producto.findById(input.productoId)
+    .select('nombre presentacion precio')
+    .lean();
+  if (!producto) {
+    throw new AppError('El producto seleccionado no existe.', 404);
+  }
+
+  if (input.precioPromocional <= 0 || input.precioPromocional >= producto.precio) {
+    throw new AppError(
+      `El precio promocional debe ser mayor a 0 y menor al precio regular ($${producto.precio.toFixed(2)}).`,
+      400,
+    );
+  }
+
+  const fechaInicio = parsePromotionDate(input.fechaInicio, 'start');
+  const fechaFin = parsePromotionDate(input.fechaFin, 'end');
+  if (fechaInicio.getTime() > fechaFin.getTime()) {
+    throw new AppError('La fecha de inicio debe ser menor o igual a la fecha de fin.', 400);
+  }
+
+  if (promocion.activa) {
+    await assertNoOverlappingPromotion(input.productoId, fechaInicio, fechaFin, promotionId);
+  }
+
+  promocion.productoId = producto._id;
+  promocion.precioPromocional = Math.round(input.precioPromocional * 100) / 100;
+  promocion.fechaInicio = fechaInicio;
+  promocion.fechaFin = fechaFin;
+  await promocion.save();
+
+  return {
+    message: 'Promoción actualizada correctamente.',
+    promotion: formatPromotionDTO(promocion, producto),
+  };
+};
+
+export const deactivateInventoryPromotion = async (
+  promotionId: string,
+): Promise<{ message: string; promotion: InventoryPromotionDTO }> => {
+  assertValidObjectId(promotionId, 'promoción');
+
+  const promocion = await Promocion.findById(promotionId);
+  if (!promocion) {
+    throw new AppError('Promoción no encontrada.', 404);
+  }
+
+  const producto = await Producto.findById(promocion.productoId)
+    .select('nombre presentacion precio')
+    .lean();
+  if (!producto) {
+    throw new AppError('El producto asociado a la promoción no existe.', 404);
+  }
+
+  const wasActive = promocion.activa;
+  if (wasActive) {
+    promocion.activa = false;
+    await promocion.save();
+  }
+
+  return {
+    message: wasActive
+      ? 'Promoción finalizada correctamente.'
+      : 'La promoción ya se encontraba finalizada.',
+    promotion: formatPromotionDTO(promocion, producto),
+  };
 };

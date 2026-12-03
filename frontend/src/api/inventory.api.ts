@@ -1,5 +1,5 @@
 import { http } from './http';
-import type { CondicionVenta, EstadoProducto, TipoMovimiento } from '../types';
+import type { CondicionVenta, EstadoAlerta, EstadoProducto, TipoMovimiento } from '../types';
 
 export interface ProductBranchStockInput {
   sucursalId: string;
@@ -187,5 +187,113 @@ export const getBranchStockMovements = async (
   const { data } = await http.get<BranchMovementsResponse>('/inventory/stock/movements', {
     params,
   });
+  return data;
+};
+
+export interface StockAlertDTO {
+  id: string;
+  existenciaId: string;
+  productoId: string;
+  productoNombre: string;
+  presentacion: string;
+  categoriaNombre: string;
+  sucursalId: string;
+  cantidad: number;
+  reservada: number;
+  disponible: number;
+  umbralMinimo: number;
+  faltante: number;
+  fechaCreacion: string;
+  updatedAt: string;
+  estado: EstadoAlerta;
+}
+
+export interface BranchAlertsResponse {
+  branch: InventoryBranchDTO;
+  alerts: StockAlertDTO[];
+}
+
+export type PromotionValidityStatus = 'VIGENTE' | 'PROGRAMADA' | 'EXPIRADA' | 'FINALIZADA';
+
+export interface PromotionProductOptionDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  precio: number;
+  estado: EstadoProducto;
+}
+
+export interface InventoryPromotionDTO {
+  id: string;
+  productoId: string;
+  productoNombre: string;
+  presentacion: string;
+  precioRegular: number;
+  precioPromocional: number;
+  porcentajeDescuento: number;
+  fechaInicio: string;
+  fechaFin: string;
+  activa: boolean;
+  estadoVigencia: PromotionValidityStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromotionPayload {
+  productoId: string;
+  precioPromocional: number;
+  fechaInicio: string;
+  fechaFin: string;
+}
+
+export interface InventoryPromotionsResponse {
+  promotions: InventoryPromotionDTO[];
+  products: PromotionProductOptionDTO[];
+}
+
+export interface PromotionMutationResponse {
+  message: string;
+  promotion: InventoryPromotionDTO;
+}
+
+// HU-19: Alertas de stock bajo por sucursal (Empleado)
+export const getBranchStockAlerts = async (
+  estado?: EstadoAlerta,
+): Promise<BranchAlertsResponse> => {
+  const params = estado ? { estado } : undefined;
+  const { data } = await http.get<BranchAlertsResponse>('/inventory/alerts', { params });
+  return data;
+};
+
+// HU-25: Promociones (Propietario)
+export const getInventoryPromotions = async (): Promise<InventoryPromotionsResponse> => {
+  const { data } = await http.get<InventoryPromotionsResponse>('/inventory/promotions');
+  return data;
+};
+
+export const createInventoryPromotion = async (
+  payload: PromotionPayload,
+): Promise<PromotionMutationResponse> => {
+  const { data } = await http.post<PromotionMutationResponse>('/inventory/promotions', payload);
+  return data;
+};
+
+export const updateInventoryPromotion = async (
+  id: string,
+  payload: PromotionPayload,
+): Promise<PromotionMutationResponse> => {
+  const { data } = await http.put<PromotionMutationResponse>(
+    `/inventory/promotions/${id}`,
+    payload,
+  );
+  return data;
+};
+
+export const deactivateInventoryPromotion = async (
+  id: string,
+): Promise<PromotionMutationResponse> => {
+  const { data } = await http.patch<PromotionMutationResponse>(
+    `/inventory/promotions/${id}/deactivate`,
+  );
   return data;
 };

@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   MapPin,
+  Menu,
   Percent,
   RefreshCw,
   Search,
@@ -52,9 +53,15 @@ export const Navbar = () => {
   const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
 
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const branchMenuRef = useRef<HTMLDivElement>(null);
   const searchWrapperRef = useRef<HTMLDivElement>(null);
   const suggestionsSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+    setBranchMenuOpen(false);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     if (location.pathname !== '/catalogo') return;
@@ -65,7 +72,15 @@ export const Navbar = () => {
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    if (!branchMenuOpen && !suggestionsOpen && !searchValidationError && !searchFocused) return;
+    if (
+      !branchMenuOpen &&
+      !mobileMenuOpen &&
+      !suggestionsOpen &&
+      !searchValidationError &&
+      !searchFocused
+    ) {
+      return;
+    }
 
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
@@ -82,6 +97,7 @@ export const Navbar = () => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setBranchMenuOpen(false);
+        setMobileMenuOpen(false);
         setSuggestionsOpen(false);
         setSearchFocused(false);
         setSearchValidationError(null);
@@ -94,7 +110,7 @@ export const Navbar = () => {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [branchMenuOpen, searchFocused, searchValidationError, suggestionsOpen]);
+  }, [branchMenuOpen, mobileMenuOpen, searchFocused, searchValidationError, suggestionsOpen]);
 
   useEffect(() => {
     const trimmed = searchTerm.trim();
@@ -359,7 +375,7 @@ export const Navbar = () => {
                 setSuggestionsOpen(true);
               }
             }}
-            placeholder="Buscar medicamentos o componentes..."
+            placeholder="Buscar medicamento o activo..."
             aria-label="Buscar medicamentos o componentes activos"
             aria-autocomplete="list"
             aria-expanded={suggestionsOpen}
@@ -438,7 +454,38 @@ export const Navbar = () => {
         )}
       </div>
 
-      <nav className="nav-links" aria-label="Navegación principal">
+      <div className="nav-mobile-actions">
+        {!isStaff && (
+          <NavLink to="/carrito" className="nav-icon-btn" aria-label="Ir al carrito" title="Carrito">
+            <ShoppingCart size={18} />
+            {cartAdjustments > 0 && (
+              <span className="nav-icon-badge" aria-label={`${cartAdjustments} ajustes en carrito`}>
+                {cartAdjustments}
+              </span>
+            )}
+          </NavLink>
+        )}
+
+        <button
+          type="button"
+          className="nav-icon-btn"
+          onClick={() => {
+            setMobileMenuOpen((prev) => !prev);
+            setBranchMenuOpen(false);
+          }}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="store-nav-menu"
+          aria-label={mobileMenuOpen ? 'Cerrar menú de navegación' : 'Abrir menú de navegación'}
+        >
+          {mobileMenuOpen ? <X size={19} /> : <Menu size={19} />}
+        </button>
+      </div>
+
+      <nav
+        id="store-nav-menu"
+        className={`nav-links${mobileMenuOpen ? ' is-open' : ''}`}
+        aria-label="Navegación principal"
+      >
         <NavLink to="/catalogo" className="nav-link">
           Catálogo
         </NavLink>
@@ -452,9 +499,11 @@ export const Navbar = () => {
           <>
             <NavLink to="/favoritos" className="nav-link" title="Mis Favoritos">
               <Heart size={15} />
+              <span className="nav-mobile-only-label">Mis favoritos</span>
             </NavLink>
             <NavLink to="/notificaciones" className="nav-link" title="Notificaciones">
               <Bell size={15} />
+              <span className="nav-mobile-only-label">Notificaciones</span>
             </NavLink>
             <NavLink to="/pedidos" className="nav-link">
               Mis pedidos
@@ -493,6 +542,7 @@ export const Navbar = () => {
               type="button"
               onClick={handleLogout}
               title="Cerrar sesión"
+              aria-label="Cerrar sesión"
               style={{
                 border: 0,
                 background: 'none',
@@ -507,7 +557,7 @@ export const Navbar = () => {
             </button>
           </div>
         ) : (
-          <Link to="/login" className="btn" style={{ padding: '8px 16px' }}>
+          <Link to="/login" className="btn nav-login-btn" style={{ padding: '8px 16px' }}>
             <User size={14} />
             <span>Iniciar sesión</span>
           </Link>

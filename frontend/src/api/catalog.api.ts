@@ -604,3 +604,89 @@ export const getCatalogOffersRequest = async (
     ofertas,
   };
 };
+
+export type RelatedMatchCriteria = 'COMPONENTE_ACTIVO' | 'CATEGORIA';
+
+export interface RelatedProductItem extends ProductCardDTO {
+  componentesActivos: string;
+  criterioRelacion: RelatedMatchCriteria;
+}
+
+interface RelatedProductApiItem {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  componentesActivos: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen?: string | null;
+  imagenes?: string[];
+  disponible: number;
+  estadoStock: string;
+  criterioRelacion: RelatedMatchCriteria;
+}
+
+interface RelatedProductsApiResponse {
+  sucursal: { id: string; nombre: string };
+  productoPrincipalAgotado: boolean;
+  relacionados: RelatedProductApiItem[];
+}
+
+export interface RelatedProductsResponse {
+  sucursal: { id: string; nombre: string };
+  productoPrincipalAgotado: boolean;
+  relacionados: RelatedProductItem[];
+}
+
+/**
+ * HU-12: Obtiene hasta 5 productos similares por mismo componente activo o categoría,
+ * priorizando los disponibles en la sucursal seleccionada.
+ * GET /api/catalog/products/:id/related?branchId=
+ */
+export const getRelatedProductsRequest = async (
+  productId: string,
+  branchId: string,
+): Promise<RelatedProductsResponse> => {
+  const { data } = await http.get<RelatedProductsApiResponse>(
+    `/catalog/products/${productId}/related`,
+    { params: { branchId } },
+  );
+
+  const relacionados: RelatedProductItem[] = (data.relacionados ?? []).map((item) => {
+    const disponible = Math.max(0, item.disponible);
+    const estadoStock = normalizeStockStatus(item.estadoStock, disponible);
+    const imagenes =
+      item.imagenes && item.imagenes.length > 0
+        ? item.imagenes
+        : item.imagen
+          ? [item.imagen]
+          : [];
+
+    return {
+      id: item.id,
+      nombre: item.nombre,
+      presentacion: item.presentacion,
+      componentesActivos: item.componentesActivos,
+      categoriaId: item.categoriaId,
+      categoriaNombre: item.categoriaNombre || 'Medicamento',
+      precioRegular: item.precioRegular,
+      precioPromocional: item.precioPromocional ?? null,
+      porcentajeDescuento: item.porcentajeDescuento ?? null,
+      condicionVenta: item.condicionVenta,
+      disponible,
+      estadoStock,
+      imagenes,
+      criterioRelacion: item.criterioRelacion,
+    };
+  });
+
+  return {
+    sucursal: data.sucursal,
+    productoPrincipalAgotado: Boolean(data.productoPrincipalAgotado),
+    relacionados,
+  };
+};

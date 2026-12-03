@@ -19,6 +19,9 @@ router.get('/offers', catalogController.getOffers);
 // HU-06: sugerencias de búsqueda (se declara antes de /products/:id para que no la capture otra ruta)
 router.get('/products/suggestions', catalogController.getSuggestions);
 
+// HU-12: productos similares por componente activo o categoría (hasta 5, priorizando stock)
+router.get('/products/:id/related', catalogController.getRelatedProducts);
+
 // HU-08 y HU-09: ficha técnica detallada del producto por sucursal + EventoConsulta (no requiere sesión)
 router.get('/products/:id', catalogController.getProductDetail);
 

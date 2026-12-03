@@ -1207,3 +1207,172 @@ describe('HU-11 · GET /api/catalog/offers y precios promocionales en catálogo'
     });
   });
 });
+
+describe('HU-12 · GET /api/catalog/products/:id/related (productos relacionados)', () => {
+  const ID_BRANCH = '6b0e7441d09e1708b7e8d151';
+  const ID_CAT_PADRE = '6b0e7442d09e1708b7e8d157';
+  const ID_CAT_ADULTOS = '6b0e7442d09e1708b7e8d158';
+  const ID_CAT_INFANTIL = '6b0e7442d09e1708b7e8d159';
+  const ID_MAIN = '6b0e7445d09e1708b7e8d180';
+
+  it('devuelve hasta 5 relacionados excluyendo el actual, priorizando stock disponible y mismo componente activo', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    productoFindOneMock.mockReturnValueOnce(
+      consulta({
+        _id: ID_MAIN,
+        nombre: 'Acetaminofén',
+        componentesActivos: 'Paracetamol 500 mg',
+        categoriaId: ID_CAT_ADULTOS,
+      }),
+    );
+    existenciaFindOneMock.mockReturnValueOnce(
+      consulta({ cantidad: 0, reservada: 0, umbralMinimo: 5 }), // Principal agotado
+    );
+    categoriaFindByIdMock.mockReturnValueOnce(
+      consulta({ _id: ID_CAT_ADULTOS, nombre: 'Adultos', categoriaPadreId: ID_CAT_PADRE }),
+    );
+    // Subcategorías de la categoría padre
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([{ _id: ID_CAT_ADULTOS }, { _id: ID_CAT_INFANTIL }]),
+    );
+
+    const candidatos = [
+      {
+        _id: '6b0e7445d09e1708b7e8d181',
+        nombre: 'Ibuprofeno Agotado',
+        presentacion: '400 mg',
+        componentesActivos: 'Ibuprofeno 400 mg',
+        precio: 4.5,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d182',
+        nombre: 'Acetaminofén Jarabe',
+        presentacion: '120 mg/5 ml',
+        componentesActivos: 'Paracetamol 120 mg / 5 ml',
+        precio: 5.75,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_INFANTIL,
+        imagenes: ['https://res.cloudinary.com/demo/jarabe.png'],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d183',
+        nombre: 'Ibuprofeno 400 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Ibuprofeno 400 mg',
+        precio: 4.0,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d184',
+        nombre: 'Naproxeno 500 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Naproxeno sódico 500 mg',
+        precio: 6.0,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d185',
+        nombre: 'Diclofenaco 50 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Diclofenaco potásico 50 mg',
+        precio: 5.0,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d186',
+        nombre: 'Ketorolaco 10 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Ketorolaco trometamina 10 mg',
+        precio: 7.0,
+        condicionVenta: CondicionVenta.REQUIERE_RECETA,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+    ];
+    productoFindMock.mockReturnValueOnce(consulta(candidatos));
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([
+        { productoId: '6b0e7445d09e1708b7e8d181', cantidad: 0, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d182', cantidad: 14, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d183', cantidad: 25, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d184', cantidad: 10, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d185', cantidad: 8, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d186', cantidad: 5, reservada: 0, umbralMinimo: 5 },
+      ]),
+    );
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([
+        { _id: ID_CAT_ADULTOS, nombre: 'Adultos' },
+        { _id: ID_CAT_INFANTIL, nombre: 'Infantil' },
+      ]),
+    );
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d199',
+          productoId: '6b0e7445d09e1708b7e8d183',
+          precioPromocional: 3.2,
+          fechaInicio: new Date('2026-12-01T00:00:00.000Z'),
+          fechaFin: new Date('2026-12-31T23:59:59.000Z'),
+        },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.productoPrincipalAgotado).toBe(true);
+    const relacionados = cuerpo.relacionados as Array<{
+      id: string;
+      criterioRelacion: string;
+      disponible: number;
+      precioPromocional: number | null;
+      porcentajeDescuento: number | null;
+    }>;
+    // Máximo 5 (el 6to candidato, que además estaba agotado, queda fuera)
+    expect(relacionados).toHaveLength(5);
+    expect(relacionados.every((r) => r.id !== ID_MAIN)).toBe(true);
+    // Primero: Acetaminofén Jarabe (tiene stock + mismo componente activo "Paracetamol")
+    expect(relacionados[0]).toMatchObject({
+      id: '6b0e7445d09e1708b7e8d182',
+      criterioRelacion: 'COMPONENTE_ACTIVO',
+      disponible: 14,
+    });
+    // Segundo: Ibuprofeno 400 mg (tiene mayor stock en misma categoría + incluye promo -20%)
+    expect(relacionados[1]).toMatchObject({
+      id: '6b0e7445d09e1708b7e8d183',
+      criterioRelacion: 'CATEGORIA',
+      precioPromocional: 3.2,
+      porcentajeDescuento: 20,
+    });
+    // El producto agotado (d181) no debe colarse antes que los 5 disponibles
+    expect(relacionados.some((r) => r.id === '6b0e7445d09e1708b7e8d181')).toBe(false);
+  });
+
+  it('responde 400 con id o branchId inválidos y 404 si no existe producto o sucursal', async () => {
+    const badId = await pedir(`/api/catalog/products/invalido/related?branchId=${ID_BRANCH}`);
+    const badBranch = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=invalido`);
+    expect(badId.status).toBe(400);
+    expect(badBranch.status).toBe(400);
+
+    findOneMock.mockReturnValueOnce(consulta(null));
+    const noBranch = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`);
+    expect(noBranch.status).toBe(404);
+
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    productoFindOneMock.mockReturnValueOnce(consulta(null));
+    const noProd = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`);
+    expect(noProd.status).toBe(404);
+  });
+});

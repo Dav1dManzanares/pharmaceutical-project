@@ -255,6 +255,22 @@ export const getProductDetail = async (
   }
 };
 
+// HU-12: GET /api/catalog/products/:id/related?branchId= — hasta 5 productos similares
+export const getRelatedProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { id } = productDetailParamsSchema.parse(req.params);
+    const { branchId } = productDetailQuerySchema.parse(req.query);
+    const resultado = await catalogService.listRelatedProductsByBranch(id, branchId);
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
 const offersQuerySchema = z.object({
   branchId: z
     .string({ invalid_type_error: 'Selecciona una sucursal válida.' })

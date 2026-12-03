@@ -16,14 +16,21 @@ import {
   Search,
   ShieldCheck,
   ShoppingCart,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { addCartItemRequest } from '../../api/cart.api';
-import { getNearestBranchesRequest, type NearestBranchDTO } from '../../api/catalog.api';
+import {
+  getNearestBranchesRequest,
+  getRelatedProductsRequest,
+  type NearestBranchDTO,
+  type RelatedProductItem,
+} from '../../api/catalog.api';
 import { getApiErrorMessage, http } from '../../api/http';
+import { ProductCard } from '../../components/ProductCard';
 import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
-import { CondicionVenta, Rol, type ProductDetailDTO } from '../../types';
+import { CondicionVenta, Rol, type ProductCardDTO, type ProductDetailDTO } from '../../types';
 
 interface ProductDetailApiResponse extends ProductDetailDTO {
   precioVigente?: number;
@@ -65,6 +72,14 @@ export const ProductDetailPage = () => {
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState<boolean>(false);
   const [geoWarning, setGeoWarning] = useState<string | null>(null);
+
+  const [relatedProducts, setRelatedProducts] = useState<RelatedProductItem[]>([]);
+  const [loadingRelated, setLoadingRelated] = useState<boolean>(false);
+  const [relatedError, setRelatedError] = useState<string | null>(null);
+  const [addingRelatedId, setAddingRelatedId] = useState<string | null>(null);
+  const [relatedFeedback, setRelatedFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
 
   const loadNearestBranchesForProduct = useCallback(async () => {
     if (!id) return;
@@ -177,6 +192,90 @@ export const ProductDetailPage = () => {
       active = false;
     };
   }, [id, selectedBranch]);
+
+  useEffect(() => {
+    let active = true;
+
+    const loadRelated = async () => {
+      if (!id || !selectedBranch) {
+        setRelatedProducts([]);
+        return;
+      }
+      setLoadingRelated(true);
+      setRelatedError(null);
+      setRelatedFeedback(null);
+      try {
+        const res = await getRelatedProductsRequest(id, selectedBranch.id);
+        if (!active) return;
+        setRelatedProducts(res.relacionados);
+      } catch (err) {
+        if (!active) return;
+        setRelatedError(
+          getApiErrorMessage(err, 'No se pudieron cargar los productos relacionados.'),
+        );
+      } finally {
+        if (active) setLoadingRelated(false);
+      }
+    };
+
+    void loadRelated();
+    return () => {
+      active = false;
+    };
+  }, [id, selectedBranch]);
+
+  const handleAddRelatedToCart = async (item: ProductCardDTO) => {
+    setRelatedFeedback(null);
+
+    if (item.condicionVenta === CondicionVenta.REQUIERE_RECETA) {
+      setRelatedFeedback({
+        ok: false,
+        text: 'Disponible solo en farmacia presentando receta médica.',
+      });
+      return;
+    }
+
+    if (!user) {
+      navigate('/login', { state: { from: location.pathname } });
+      return;
+    }
+
+    if (user.rol !== Rol.CLIENTE) {
+      setRelatedFeedback({
+        ok: false,
+        text: 'Solo las cuentas de cliente pueden agregar productos al carrito.',
+      });
+      return;
+    }
+
+    if (!selectedBranch) {
+      setRelatedFeedback({
+        ok: false,
+        text: 'Selecciona una sucursal antes de agregar productos al carrito.',
+      });
+      return;
+    }
+
+    setAddingRelatedId(item.id);
+    try {
+      await addCartItemRequest({
+        sucursalId: selectedBranch.id,
+        productoId: item.id,
+        cantidad: 1,
+      });
+      setRelatedFeedback({
+        ok: true,
+        text: `Se agregó "${item.nombre}" a tu carrito en ${selectedBranch.nombre}.`,
+      });
+    } catch (err) {
+      setRelatedFeedback({
+        ok: false,
+        text: getApiErrorMessage(err, 'No se pudo agregar el producto alternativo al carrito.'),
+      });
+    } finally {
+      setAddingRelatedId(null);
+    }
+  };
 
   const handleDecrease = () => {
     setStockWarning(null);
@@ -479,6 +578,27 @@ export const ProductDetailPage = () => {
                 <strong>Medicamento sujeto a receta médica.</strong> No está habilitado para
                 compra directa en el carrito en línea; preséntate en sucursal con tu receta
                 vigente.
+              </div>
+            </div>
+          )}
+
+          {agotado && relatedProducts.some((item) => item.disponible > 0) && (
+            <div className="alert alert-warning" role="status" style={{ marginBottom: 16 }}>
+              <Sparkles size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+              <div style={{ flex: 1 }}>
+                <strong>Producto agotado en {selectedBranch.nombre}.</strong> Encontramos{' '}
+                {relatedProducts.filter((item) => item.disponible > 0).length}{' '}
+                {relatedProducts.filter((item) => item.disponible > 0).length === 1
+                  ? 'alternativa similar disponible'
+                  : 'alternativas similares disponibles'}{' '}
+                en esta misma sucursal.{' '}
+                <a
+                  href="#productos-relacionados"
+                  className="link-accent"
+                  style={{ fontWeight: 700 }}
+                >
+                  Ver sugerencias ↓
+                </a>
               </div>
             </div>
           )}
@@ -809,6 +929,139 @@ export const ProductDetailPage = () => {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* HU-12: Productos Relacionados y sugerencias automáticas cuando está Agotado */}
+      {(() => {
+        const availableRelated = relatedProducts.filter((item) => item.disponible > 0);
+        const highlightSuggestions = agotado && availableRelated.length > 0;
+
+        return (
+          <div
+            id="productos-relacionados"
+            className="card"
+            style={{
+              marginTop: 22,
+              borderColor: highlightSuggestions ? 'var(--forest)' : undefined,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-start',
+                gap: 12,
+                flexWrap: 'wrap',
+                marginBottom: 16,
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className={highlightSuggestions ? 'badge badge-yellow' : 'badge badge-lime'}>
+                    <Sparkles size={12} />
+                    {highlightSuggestions
+                      ? 'Sugerencias automáticas disponibles'
+                      : 'Opciones similares'}
+                  </span>
+                  {relatedProducts.length > 0 && (
+                    <span className="badge badge-neutral">
+                      {relatedProducts.length}{' '}
+                      {relatedProducts.length === 1 ? 'producto' : 'productos'}
+                    </span>
+                  )}
+                </div>
+                <h2 style={{ fontSize: 20, margin: '8px 0 4px', color: 'var(--head)' }}>
+                  Productos Relacionados
+                </h2>
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+                  {highlightSuggestions
+                    ? `Como "${producto.nombre}" está agotado en ${selectedBranch.nombre}, te sugerimos estas alternativas con existencias del mismo componente activo o categoría.`
+                    : `Medicamentos alternativos con el mismo componente activo o categoría en ${selectedBranch.nombre}.`}
+                </p>
+              </div>
+            </div>
+
+            {relatedFeedback && (
+              <div
+                className={`alert ${relatedFeedback.ok ? 'alert-success' : 'alert-error'}`}
+                role="status"
+                style={{
+                  marginBottom: 16,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {relatedFeedback.ok ? (
+                    <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
+                  ) : (
+                    <AlertCircle size={18} style={{ flexShrink: 0 }} />
+                  )}
+                  <span>{relatedFeedback.text}</span>
+                </div>
+                {relatedFeedback.ok && (
+                  <Link to="/carrito" className="btn btn-sm">
+                    <ShoppingCart size={13} />
+                    <span>Ver carrito</span>
+                  </Link>
+                )}
+              </div>
+            )}
+
+            {loadingRelated ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>
+                Buscando productos similares en {selectedBranch.nombre}...
+              </p>
+            ) : relatedError ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>{relatedError}</p>
+            ) : relatedProducts.length === 0 ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>
+                No se encontraron otros productos similares en esta categoría o componente activo.
+              </p>
+            ) : (
+              <div className="grid-4">
+                {relatedProducts.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                  >
+                    <ProductCard
+                      product={item}
+                      onAddToCart={(card) => void handleAddRelatedToCart(card)}
+                      adding={addingRelatedId === item.id}
+                    />
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '0 6px',
+                        fontSize: 11,
+                        color: 'var(--muted)',
+                      }}
+                    >
+                      <span
+                        className={
+                          item.criterioRelacion === 'COMPONENTE_ACTIVO'
+                            ? 'badge badge-lime'
+                            : 'badge badge-neutral'
+                        }
+                        style={{ fontSize: 10, padding: '2px 8px' }}
+                      >
+                        {item.criterioRelacion === 'COMPONENTE_ACTIVO'
+                          ? 'Mismo componente activo'
+                          : 'Misma categoría'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

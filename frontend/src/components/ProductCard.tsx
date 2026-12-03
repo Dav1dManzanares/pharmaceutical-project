@@ -1,15 +1,18 @@
 import { Link } from 'react-router-dom';
 import { Pill, Plus, ShieldAlert } from 'lucide-react';
+import { normalizeStockStatus } from '../api/catalog.api';
 import { CondicionVenta, type ProductCardDTO } from '../types';
 
 interface ProductCardProps {
   product: ProductCardDTO;
   onAddToCart?: (product: ProductCardDTO) => void;
+  adding?: boolean;
 }
 
-export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
+export const ProductCard = ({ product, onAddToCart, adding = false }: ProductCardProps) => {
   const requiresPrescription = product.condicionVenta === CondicionVenta.REQUIERE_RECETA;
-  const isOutOfStock = product.estadoStock === 'AGOTADO';
+  const stockStatus = normalizeStockStatus(product.estadoStock, product.disponible);
+  const isOutOfStock = stockStatus === 'AGOTADO';
   const finalPrice = product.precioPromocional ?? product.precioRegular;
 
   return (
@@ -26,12 +29,16 @@ export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
       </Link>
 
       <div className="product-card-body">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 11, color: 'var(--muted)' }}>{product.categoriaNombre}</span>
-          {requiresPrescription && (
+          {requiresPrescription ? (
             <span className="badge badge-peach" style={{ fontSize: 10, padding: '2px 8px' }}>
               <ShieldAlert size={11} />
               Venta con Receta
+            </span>
+          ) : (
+            <span className="badge badge-neutral" style={{ fontSize: 10, padding: '2px 8px' }}>
+              Venta libre
             </span>
           )}
         </div>
@@ -41,10 +48,10 @@ export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
         </Link>
 
         <div>
-          {product.estadoStock === 'DISPONIBLE' && (
+          {stockStatus === 'DISPONIBLE' && (
             <span className="badge badge-lime">Disponible ({product.disponible})</span>
           )}
-          {product.estadoStock === 'POCAS_UNIDADES' && (
+          {stockStatus === 'POCAS_UNIDADES' && (
             <span className="badge badge-yellow">Pocas unidades ({product.disponible})</span>
           )}
           {isOutOfStock && <span className="badge badge-danger">Agotado</span>}
@@ -54,7 +61,7 @@ export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={requiresPrescription || isOutOfStock}
+            disabled={requiresPrescription || isOutOfStock || adding}
             onClick={() => onAddToCart?.(product)}
             title={
               requiresPrescription
@@ -65,7 +72,9 @@ export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
             }
           >
             <Plus size={13} />
-            <span>{requiresPrescription ? 'Solo farmacia' : 'Agregar'}</span>
+            <span>
+              {requiresPrescription ? 'Solo farmacia' : adding ? 'Agregando...' : 'Agregar'}
+            </span>
           </button>
 
           <span className="product-price">

@@ -1,7 +1,48 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, ClipboardCheck, MapPin, ShieldCheck, Store } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ClipboardCheck,
+  MapPin,
+  ShieldCheck,
+  Store,
+  Tag,
+} from 'lucide-react';
+import { getCatalogCategoriesRequest } from '../../api/catalog.api';
+import { getApiErrorMessage } from '../../api/http';
+import type { CategoryDTO } from '../../types';
 
 export const HomePage = () => {
+  const [categories, setCategories] = useState<CategoryDTO[]>([]);
+  const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadCategories = async () => {
+      setLoadingCategories(true);
+      setCategoriesError(null);
+      try {
+        const list = await getCatalogCategoriesRequest();
+        if (!active) return;
+        setCategories(list);
+      } catch (err) {
+        if (!active) return;
+        setCategoriesError(
+          getApiErrorMessage(err, 'No se pudieron cargar las categorías del catálogo.'),
+        );
+      } finally {
+        if (active) setLoadingCategories(false);
+      }
+    };
+
+    void loadCategories();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <div>
       <section className="hero-banner">
@@ -72,14 +113,88 @@ export const HomePage = () => {
       </section>
 
       <section style={{ marginTop: 36 }}>
-        <div className="placeholder-box">
-          <span className="badge badge-yellow">Próximamente</span>
-          <h2>Categorías y ofertas destacadas</h2>
-          <p>
-            Esta sección se encuentra en desarrollo. Muy pronto podrás explorar aquí las categorías
-            principales y las ofertas vigentes.
-          </p>
+        <div className="section-header">
+          <div>
+            <span className="badge badge-lime">Explora por necesidad</span>
+            <h2 className="section-title" style={{ marginTop: 8 }}>
+              Categorías del catálogo
+            </h2>
+          </div>
+
+          <Link to="/catalogo" className="section-link">
+            <span>Ver todo el catálogo</span>
+            <ArrowRight size={14} />
+          </Link>
         </div>
+
+        {loadingCategories ? (
+          <div className="card">
+            <p style={{ margin: 0, color: 'var(--muted)' }}>Cargando categorías disponibles...</p>
+          </div>
+        ) : categoriesError ? (
+          <div className="card">
+            <p style={{ margin: '0 0 12px', color: 'var(--muted)' }}>{categoriesError}</p>
+            <Link to="/catalogo" className="btn btn-soft">
+              Ir al catálogo
+            </Link>
+          </div>
+        ) : categories.length === 0 ? (
+          <div className="card">
+            <p style={{ margin: 0, color: 'var(--muted)' }}>
+              No hay categorías activas disponibles en este momento.
+            </p>
+          </div>
+        ) : (
+          <div className="home-categories-grid">
+            {categories.map((cat) => {
+              const subcategorias = cat.subcategorias ?? [];
+              return (
+                <article key={cat.id} className="card home-category-card">
+                  <div className="home-category-head">
+                    <span className="icon-circle icon-circle-lime">
+                      <Tag size={16} />
+                    </span>
+                    <div>
+                      <Link
+                        to={`/catalogo?categoryId=${cat.id}`}
+                        className="home-category-title"
+                      >
+                        {cat.nombre}
+                      </Link>
+                      <div className="home-category-meta">
+                        {subcategorias.length > 0
+                          ? `${subcategorias.length} ${subcategorias.length === 1 ? 'subcategoría' : 'subcategorías'}`
+                          : 'Categoría principal'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {subcategorias.length > 0 && (
+                    <div className="home-subcat-list">
+                      {subcategorias.map((sub) => (
+                        <Link
+                          key={sub.id}
+                          to={`/catalogo?categoryId=${sub.id}`}
+                          className="badge badge-neutral home-subcat-link"
+                        >
+                          {sub.nombre}
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+
+                  <Link
+                    to={`/catalogo?categoryId=${cat.id}`}
+                    className="home-category-cta"
+                  >
+                    <span>Explorar {cat.nombre}</span>
+                    <ArrowRight size={14} />
+                  </Link>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

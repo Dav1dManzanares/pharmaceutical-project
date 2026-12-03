@@ -346,6 +346,9 @@ export interface ProductoSucursalDTO {
   nombre: string;
   presentacion: string;
   precio: number;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
   condicionVenta: CondicionVenta;
   categoriaId: string;
   imagen: string | null;
@@ -357,6 +360,75 @@ export interface CatalogoSucursalDTO {
   sucursal: { id: string; nombre: string };
   productos: ProductoSucursalDTO[];
 }
+
+export interface OfertaCatalogoDTO {
+  id: string;
+  promocionId: string;
+  nombre: string;
+  presentacion: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number;
+  porcentajeDescuento: number;
+  fechaInicio: string;
+  fechaFin: string;
+  condicionVenta: CondicionVenta;
+  imagen: string | null;
+  imagenes: string[];
+  disponible: number;
+  estadoStock: EstadoStock;
+}
+
+export interface OfertasSucursalDTO {
+  sucursal: { id: string; nombre: string } | null;
+  ofertas: OfertaCatalogoDTO[];
+}
+
+interface PromocionActivaResumen {
+  promocionId: string;
+  precioPromocional: number;
+  fechaInicio: Date;
+  fechaFin: Date;
+}
+
+const calcularPorcentajeAhorro = (precioRegular: number, precioPromocional: number): number =>
+  Math.round(((precioRegular - precioPromocional) / precioRegular) * 100);
+
+const obtenerMejoresPromocionesPorProducto = async (
+  productIds: unknown[],
+  ahora: Date,
+): Promise<Map<string, PromocionActivaResumen>> => {
+  const resultado = new Map<string, PromocionActivaResumen>();
+  if (productIds.length === 0) return resultado;
+
+  const query = Promocion.find({
+    productoId: { $in: productIds },
+    activa: true,
+    fechaInicio: { $lte: ahora },
+    fechaFin: { $gte: ahora },
+  });
+  if (!query) return resultado;
+
+  const promociones = await query
+    .select('productoId precioPromocional fechaInicio fechaFin')
+    .lean();
+
+  for (const promo of promociones) {
+    const key = String(promo.productoId);
+    const actual = resultado.get(key);
+    if (!actual || promo.precioPromocional < actual.precioPromocional) {
+      resultado.set(key, {
+        promocionId: String(promo._id),
+        precioPromocional: Math.round(promo.precioPromocional * 100) / 100,
+        fechaInicio: promo.fechaInicio,
+        fechaFin: promo.fechaFin,
+      });
+    }
+  }
+
+  return resultado;
+};
 
 /**
  * RN-08: disponible = cantidad − reservada.
@@ -570,12 +642,17 @@ export const listProductsByBranch = async (
     .sort(construirOrdenCatalogo(filtros?.sort))
     .lean();
 
-  const existencias = await Existencia.find({
-    sucursalId: branchId,
-    productoId: { $in: productos.map((p) => p._id) },
-  })
-    .select('productoId cantidad reservada umbralMinimo')
-    .lean();
+  const productIds = productos.map((p) => p._id);
+  const ahora = new Date();
+  const [existencias, promocionesPorProducto] = await Promise.all([
+    Existencia.find({
+      sucursalId: branchId,
+      productoId: { $in: productIds },
+    })
+      .select('productoId cantidad reservada umbralMinimo')
+      .lean(),
+    obtenerMejoresPromocionesPorProducto(productIds, ahora),
+  ]);
 
   const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
 
@@ -585,11 +662,20 @@ export const listProductsByBranch = async (
       ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
       : { disponible: 0, estadoStock: 'Agotado' as const };
 
+    const promo = promocionesPorProducto.get(String(p._id));
+    const tienePromoValida = Boolean(promo && promo.precioPromocional < p.precio);
+    const precioPromocional = tienePromoValida ? promo!.precioPromocional : null;
+    const porcentajeDescuento =
+      precioPromocional !== null ? calcularPorcentajeAhorro(p.precio, precioPromocional) : null;
+
     return {
       id: String(p._id),
       nombre: p.nombre,
       presentacion: p.presentacion,
       precio: p.precio,
+      precioRegular: p.precio,
+      precioPromocional,
+      porcentajeDescuento,
       condicionVenta: p.condicionVenta,
       categoriaId: String(p.categoriaId),
       imagen: p.imagenes?.[0] ?? null,
@@ -601,6 +687,132 @@ export const listProductsByBranch = async (
   return {
     sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
     productos: onlyAvailable ? catalogo.filter((p) => p.estadoStock !== 'Agotado') : catalogo,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-11: Ofertas vigentes por sucursal
+// ---------------------------------------------------------------------------
+
+/**
+ * Devuelve únicamente productos publicados con promociones activas y vigentes
+ * a la fecha actual, incluyendo precio regular, precio promocional, porcentaje
+ * de ahorro y disponibilidad en la sucursal seleccionada.
+ */
+export const listOffersByBranch = async (branchId?: string): Promise<OfertasSucursalDTO> => {
+  let sucursal: { _id: unknown; nombre: string } | null = null;
+
+  if (branchId) {
+    sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+    if (!sucursal) {
+      throw new AppError('Sucursal no encontrada.', 404);
+    }
+  } else {
+    sucursal = await Sucursal.findOne({ activa: true }).select('nombre').lean();
+  }
+
+  const ahora = new Date();
+  const promocionesVigentes = await Promocion.find({
+    activa: true,
+    fechaInicio: { $lte: ahora },
+    fechaFin: { $gte: ahora },
+  })
+    .select('productoId precioPromocional fechaInicio fechaFin')
+    .lean();
+
+  if (promocionesVigentes.length === 0) {
+    return {
+      sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+      ofertas: [],
+    };
+  }
+
+  const mejorPromoPorProducto = new Map<string, PromocionActivaResumen>();
+  for (const promo of promocionesVigentes) {
+    const key = String(promo.productoId);
+    const actual = mejorPromoPorProducto.get(key);
+    if (!actual || promo.precioPromocional < actual.precioPromocional) {
+      mejorPromoPorProducto.set(key, {
+        promocionId: String(promo._id),
+        precioPromocional: Math.round(promo.precioPromocional * 100) / 100,
+        fechaInicio: promo.fechaInicio,
+        fechaFin: promo.fechaFin,
+      });
+    }
+  }
+
+  const productIds = Array.from(mejorPromoPorProducto.keys());
+  const productos = await Producto.find({
+    _id: { $in: productIds },
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select('nombre presentacion precio condicionVenta categoriaId imagenes')
+    .lean();
+
+  if (productos.length === 0) {
+    return {
+      sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+      ofertas: [],
+    };
+  }
+
+  const categoriaIds = Array.from(new Set(productos.map((p) => String(p.categoriaId))));
+  const [categorias, existencias] = await Promise.all([
+    Categoria.find({ _id: { $in: categoriaIds } })
+      .select('nombre')
+      .lean(),
+    sucursal
+      ? Existencia.find({
+          sucursalId: sucursal._id,
+          productoId: { $in: productos.map((p) => p._id) },
+        })
+          .select('productoId cantidad reservada umbralMinimo')
+          .lean()
+      : Promise.resolve([]),
+  ]);
+
+  const categoriaNombrePorId = new Map(categorias.map((c) => [String(c._id), c.nombre]));
+  const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
+
+  const ofertas: OfertaCatalogoDTO[] = [];
+  for (const p of productos) {
+    const promo = mejorPromoPorProducto.get(String(p._id));
+    if (!promo || promo.precioPromocional >= p.precio) continue;
+
+    const existencia = existenciaPorProducto.get(String(p._id));
+    const { disponible, estadoStock } = existencia
+      ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+      : { disponible: 0, estadoStock: 'Agotado' as const };
+
+    const imagenes = p.imagenes ?? [];
+    ofertas.push({
+      id: String(p._id),
+      promocionId: promo.promocionId,
+      nombre: p.nombre,
+      presentacion: p.presentacion,
+      categoriaId: String(p.categoriaId),
+      categoriaNombre: categoriaNombrePorId.get(String(p.categoriaId)) ?? 'Medicamento',
+      precioRegular: p.precio,
+      precioPromocional: promo.precioPromocional,
+      porcentajeDescuento: calcularPorcentajeAhorro(p.precio, promo.precioPromocional),
+      fechaInicio: promo.fechaInicio.toISOString(),
+      fechaFin: promo.fechaFin.toISOString(),
+      condicionVenta: p.condicionVenta,
+      imagen: imagenes[0] ?? null,
+      imagenes,
+      disponible,
+      estadoStock,
+    });
+  }
+
+  ofertas.sort(
+    (a, b) =>
+      b.porcentajeDescuento - a.porcentajeDescuento || a.nombre.localeCompare(b.nombre, 'es'),
+  );
+
+  return {
+    sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+    ofertas,
   };
 };
 

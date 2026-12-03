@@ -522,3 +522,85 @@ export const splitBranchSchedule = (horario: string): BranchScheduleBreakdown =>
 
   return { regular, special };
 };
+
+export interface CatalogOfferItem extends ProductCardDTO {
+  promocionId: string;
+  precioPromocional: number;
+  porcentajeDescuento: number;
+  fechaInicio: string;
+  fechaFin: string;
+}
+
+interface CatalogOfferApiItem {
+  id: string;
+  promocionId: string;
+  nombre: string;
+  presentacion: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number;
+  porcentajeDescuento: number;
+  fechaInicio: string;
+  fechaFin: string;
+  condicionVenta: CondicionVenta;
+  imagen?: string | null;
+  imagenes?: string[];
+  disponible: number;
+  estadoStock: string;
+}
+
+interface CatalogOffersApiResponse {
+  sucursal: { id: string; nombre: string } | null;
+  ofertas: CatalogOfferApiItem[];
+}
+
+export interface CatalogOffersResponse {
+  sucursal: { id: string; nombre: string } | null;
+  ofertas: CatalogOfferItem[];
+}
+
+/**
+ * HU-11: Obtiene los productos con promociones vigentes a la fecha actual.
+ * GET /api/catalog/offers?branchId=
+ */
+export const getCatalogOffersRequest = async (
+  branchId?: string,
+): Promise<CatalogOffersResponse> => {
+  const params = branchId ? { branchId } : undefined;
+  const { data } = await http.get<CatalogOffersApiResponse>('/catalog/offers', { params });
+
+  const ofertas: CatalogOfferItem[] = (data.ofertas ?? []).map((item) => {
+    const disponible = Math.max(0, item.disponible);
+    const estadoStock = normalizeStockStatus(item.estadoStock, disponible);
+    const imagenes =
+      item.imagenes && item.imagenes.length > 0
+        ? item.imagenes
+        : item.imagen
+          ? [item.imagen]
+          : [];
+
+    return {
+      id: item.id,
+      promocionId: item.promocionId,
+      nombre: item.nombre,
+      presentacion: item.presentacion,
+      categoriaId: item.categoriaId,
+      categoriaNombre: item.categoriaNombre || 'Medicamento',
+      precioRegular: item.precioRegular,
+      precioPromocional: item.precioPromocional,
+      porcentajeDescuento: item.porcentajeDescuento,
+      fechaInicio: item.fechaInicio,
+      fechaFin: item.fechaFin,
+      condicionVenta: item.condicionVenta,
+      disponible,
+      estadoStock,
+      imagenes,
+    };
+  });
+
+  return {
+    sucursal: data.sucursal,
+    ofertas,
+  };
+};

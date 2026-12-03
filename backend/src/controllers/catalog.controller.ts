@@ -254,3 +254,29 @@ export const getProductDetail = async (
     next(error);
   }
 };
+
+const offersQuerySchema = z.object({
+  branchId: z
+    .string({ invalid_type_error: 'Selecciona una sucursal válida.' })
+    .trim()
+    .transform((valor) => (valor === '' ? undefined : valor))
+    .refine((valor) => valor === undefined || /^[a-f\d]{24}$/i.test(valor), {
+      message: 'Selecciona una sucursal válida.',
+    })
+    .optional(),
+});
+
+// HU-11: GET /api/catalog/offers?branchId= — ofertas vigentes a la fecha actual
+export const getOffers = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { branchId } = offersQuerySchema.parse(req.query);
+    const resultado = await catalogService.listOffersByBranch(branchId);
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};

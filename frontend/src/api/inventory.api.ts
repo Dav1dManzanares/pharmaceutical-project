@@ -63,6 +63,10 @@ export interface ProductPayload {
   estado?: EstadoProducto;
   categoriaId: string;
   imagenes?: string[];
+  imagenFrenteActual?: string;
+  imagenReversoActual?: string;
+  imagenFrenteFile?: File | null;
+  imagenReversoFile?: File | null;
   existencias?: ProductBranchStockInput[];
 }
 
@@ -139,10 +143,41 @@ export const getInventoryProducts = async (): Promise<InventoryProductsResponse>
   return data;
 };
 
+const buildProductFormData = (payload: ProductPayload): FormData => {
+  const formData = new FormData();
+  formData.append('nombre', payload.nombre);
+  formData.append('descripcion', payload.descripcion);
+  formData.append('presentacion', payload.presentacion);
+  formData.append('componentesActivos', payload.componentesActivos);
+  formData.append('modoUso', payload.modoUso);
+  formData.append('contraindicaciones', payload.contraindicaciones);
+  formData.append('precio', String(payload.precio));
+  formData.append('condicionVenta', payload.condicionVenta);
+  if (payload.estado !== undefined) {
+    formData.append('estado', payload.estado);
+  }
+  formData.append('categoriaId', payload.categoriaId);
+  formData.append('imagenFrenteActual', payload.imagenFrenteActual ?? '');
+  formData.append('imagenReversoActual', payload.imagenReversoActual ?? '');
+  if (payload.imagenFrenteFile) {
+    formData.append('imagenFrente', payload.imagenFrenteFile);
+  }
+  if (payload.imagenReversoFile) {
+    formData.append('imagenReverso', payload.imagenReversoFile);
+  }
+  if (payload.existencias !== undefined) {
+    formData.append('existencias', JSON.stringify(payload.existencias));
+  }
+  return formData;
+};
+
 export const createInventoryProduct = async (
   payload: ProductPayload,
 ): Promise<ProductMutationResponse> => {
-  const { data } = await http.post<ProductMutationResponse>('/inventory/products', payload);
+  const formData = buildProductFormData(payload);
+  const { data } = await http.post<ProductMutationResponse>('/inventory/products', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
   return data;
 };
 
@@ -150,7 +185,10 @@ export const updateInventoryProduct = async (
   id: string,
   payload: ProductPayload,
 ): Promise<ProductMutationResponse> => {
-  const { data } = await http.put<ProductMutationResponse>(`/inventory/products/${id}`, payload);
+  const formData = buildProductFormData(payload);
+  const { data } = await http.put<ProductMutationResponse>(`/inventory/products/${id}`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
   return data;
 };
 

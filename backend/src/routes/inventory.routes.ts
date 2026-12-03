@@ -2,6 +2,7 @@ import { Router } from 'express';
 import * as inventoryController from '../controllers/inventory.controller.js';
 import { requireAuth } from '../middlewares/auth.middleware.js';
 import { requireRole } from '../middlewares/roles.middleware.js';
+import { uploadProductImages } from '../middlewares/upload.middleware.js';
 import { Rol } from '../types/enums.js';
 
 // Rutas de productos, existencias, alertas de stock y promociones (HU-19, HU-21, HU-24, HU-25)
@@ -18,12 +19,14 @@ router.post(
   '/products',
   requireAuth,
   requireRole(Rol.PROPIETARIO),
+  uploadProductImages,
   inventoryController.createProduct,
 );
 router.put(
   '/products/:id',
   requireAuth,
   requireRole(Rol.PROPIETARIO),
+  uploadProductImages,
   inventoryController.updateProduct,
 );
 router.patch(

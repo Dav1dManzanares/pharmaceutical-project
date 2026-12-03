@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Ban,
@@ -10,6 +10,8 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { getApiErrorMessage } from '../../api/http';
@@ -125,6 +127,13 @@ export const ProductsManagePage = () => {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [pendingImages, setPendingImages] = useState<{
+    imagenFrente: { file: File | null; previewUrl: string };
+    imagenReverso: { file: File | null; previewUrl: string };
+  }>({
+    imagenFrente: { file: null, previewUrl: '' },
+    imagenReverso: { file: null, previewUrl: '' },
+  });
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -180,7 +189,30 @@ export const ProductsManagePage = () => {
     });
   }, [products, searchTerm, statusFilter]);
 
+  const clearPendingImages = useCallback(() => {
+    setPendingImages((prev) => {
+      if (prev.imagenFrente.previewUrl) URL.revokeObjectURL(prev.imagenFrente.previewUrl);
+      if (prev.imagenReverso.previewUrl) URL.revokeObjectURL(prev.imagenReverso.previewUrl);
+      return {
+        imagenFrente: { file: null, previewUrl: '' },
+        imagenReverso: { file: null, previewUrl: '' },
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingImages.imagenFrente.previewUrl) {
+        URL.revokeObjectURL(pendingImages.imagenFrente.previewUrl);
+      }
+      if (pendingImages.imagenReverso.previewUrl) {
+        URL.revokeObjectURL(pendingImages.imagenReverso.previewUrl);
+      }
+    };
+  }, [pendingImages.imagenFrente.previewUrl, pendingImages.imagenReverso.previewUrl]);
+
   const handleOpenCreate = () => {
+    clearPendingImages();
     setEditingProductId(null);
     setForm(buildEmptyForm(categories, branches));
     setShowForm(true);
@@ -189,6 +221,7 @@ export const ProductsManagePage = () => {
   };
 
   const handleOpenEdit = (product: InventoryProductDTO) => {
+    clearPendingImages();
     setEditingProductId(product.id);
     setForm(buildEditForm(product, branches));
     setShowForm(true);
@@ -198,6 +231,7 @@ export const ProductsManagePage = () => {
   };
 
   const handleCloseForm = () => {
+    clearPendingImages();
     setShowForm(false);
     setEditingProductId(null);
   };
@@ -259,8 +293,6 @@ export const ProductsManagePage = () => {
       });
     }
 
-    const imagenes = [form.imagenFrente.trim(), form.imagenReverso.trim()].filter(Boolean);
-
     const payload: ProductPayload = {
       nombre: form.nombre.trim(),
       presentacion: form.presentacion.trim(),
@@ -272,7 +304,10 @@ export const ProductsManagePage = () => {
       descripcion: form.descripcion.trim(),
       modoUso: form.modoUso.trim(),
       contraindicaciones: form.contraindicaciones.trim(),
-      imagenes,
+      imagenFrenteActual: pendingImages.imagenFrente.file ? '' : form.imagenFrente.trim(),
+      imagenReversoActual: pendingImages.imagenReverso.file ? '' : form.imagenReverso.trim(),
+      imagenFrenteFile: pendingImages.imagenFrente.file,
+      imagenReversoFile: pendingImages.imagenReverso.file,
       existencias: existenciasPayload,
     };
 
@@ -282,6 +317,7 @@ export const ProductsManagePage = () => {
         ? await updateInventoryProduct(editingProductId, payload)
         : await createInventoryProduct(payload);
 
+      clearPendingImages();
       setSuccess(response.message);
       setShowForm(false);
       setEditingProductId(null);
@@ -291,6 +327,46 @@ export const ProductsManagePage = () => {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleImageFileSelect = (
+    slot: 'imagenFrente' | 'imagenReverso',
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setError('Selecciona un archivo de imagen válido (JPG, PNG, WEBP o GIF).');
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setError('La imagen excede el tamaño máximo permitido de 5 MB.');
+      return;
+    }
+
+    setError(null);
+    const previewUrl = URL.createObjectURL(file);
+    setPendingImages((prev) => {
+      if (prev[slot].previewUrl) URL.revokeObjectURL(prev[slot].previewUrl);
+      return {
+        ...prev,
+        [slot]: { file, previewUrl },
+      };
+    });
+  };
+
+  const handleRemoveImage = (slot: 'imagenFrente' | 'imagenReverso') => {
+    setPendingImages((prev) => {
+      if (prev[slot].previewUrl) URL.revokeObjectURL(prev[slot].previewUrl);
+      return {
+        ...prev,
+        [slot]: { file: null, previewUrl: '' },
+      };
+    });
+    setForm((prev) => ({ ...prev, [slot]: '' }));
   };
 
   const handleStatusChange = async (product: InventoryProductDTO, nuevoEstado: EstadoProducto) => {
@@ -582,49 +658,195 @@ export const ProductsManagePage = () => {
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: 8,
-                  fontWeight: 700,
-                  fontSize: 13,
-                  color: 'var(--head)',
+                  flexWrap: 'wrap',
                   marginBottom: 12,
                 }}
               >
-                <ImageIcon size={16} />
-                <span>Imágenes del empaque (opcionales)</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontWeight: 700,
+                    fontSize: 13,
+                    color: 'var(--head)',
+                  }}
+                >
+                  <ImageIcon size={16} />
+                  <span>Imágenes del empaque (opcionales)</span>
+                </div>
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  JPG, PNG, WEBP o GIF · Máx. 5 MB
+                </span>
               </div>
               <div
                 style={{
                   display: 'grid',
                   gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
                   gap: 14,
+                  alignItems: 'start',
                 }}
               >
-                <div className="form-field">
-                  <label htmlFor="prod-img-frente">URL imagen frontal</label>
-                  <input
-                    id="prod-img-frente"
-                    type="url"
-                    className="input-control"
-                    value={form.imagenFrente}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, imagenFrente: e.target.value }))
-                    }
-                    placeholder="https://ejemplo.com/producto-frente.jpg"
-                  />
-                </div>
-                <div className="form-field">
-                  <label htmlFor="prod-img-reverso">URL imagen reverso</label>
-                  <input
-                    id="prod-img-reverso"
-                    type="url"
-                    className="input-control"
-                    value={form.imagenReverso}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, imagenReverso: e.target.value }))
-                    }
-                    placeholder="https://ejemplo.com/producto-reverso.jpg"
-                  />
-                </div>
+                {(
+                  [
+                    {
+                      slot: 'imagenFrente',
+                      label: 'Imagen frontal',
+                      fileId: 'prod-img-frente-file',
+                    },
+                    {
+                      slot: 'imagenReverso',
+                      label: 'Imagen reverso',
+                      fileId: 'prod-img-reverso-file',
+                    },
+                  ] as const
+                ).map(({ slot, label, fileId }) => {
+                  const pending = pendingImages[slot];
+                  const previewSrc = pending.previewUrl || form[slot];
+
+                  return (
+                    <div
+                      key={slot}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        background: '#ffffff',
+                        padding: 12,
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--border)',
+                        gap: 10,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          minHeight: 28,
+                        }}
+                      >
+                        <span
+                          style={{
+                            margin: 0,
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: 'var(--head)',
+                          }}
+                        >
+                          {label}
+                        </span>
+                        {previewSrc && (
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm"
+                            style={{
+                              padding: '4px 10px',
+                              fontSize: 12,
+                              color: '#b91c1c',
+                            }}
+                            onClick={() => handleRemoveImage(slot)}
+                            disabled={submitting}
+                          >
+                            <Trash2 size={13} />
+                            Quitar
+                          </button>
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          width: '100%',
+                          height: 150,
+                          borderRadius: 'var(--radius-sm)',
+                          border: previewSrc
+                            ? '1px solid var(--border)'
+                            : '1px dashed var(--border)',
+                          background: 'var(--bg-soft, #f8fafc)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          color: 'var(--muted)',
+                          fontSize: 12,
+                        }}
+                      >
+                        {previewSrc ? (
+                          <img
+                            src={previewSrc}
+                            alt={label}
+                            style={{
+                              maxWidth: '100%',
+                              maxHeight: '100%',
+                              objectFit: 'contain',
+                            }}
+                          />
+                        ) : (
+                          <span>Sin imagen seleccionada</span>
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <input
+                          id={fileId}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          style={{
+                            position: 'absolute',
+                            width: 1,
+                            height: 1,
+                            opacity: 0,
+                            overflow: 'hidden',
+                            pointerEvents: 'none',
+                          }}
+                          onChange={(e) => handleImageFileSelect(slot, e)}
+                          disabled={submitting}
+                        />
+                        <label
+                          htmlFor={fileId}
+                          className="btn btn-soft btn-sm"
+                          style={{
+                            cursor: submitting ? 'not-allowed' : 'pointer',
+                            opacity: submitting ? 0.65 : 1,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            color: 'var(--head)',
+                            margin: 0,
+                          }}
+                        >
+                          <Upload size={14} />
+                          {previewSrc ? 'Cambiar imagen' : 'Seleccionar imagen'}
+                        </label>
+                        {pending.file && (
+                          <span
+                            style={{
+                              fontSize: 12,
+                              color: 'var(--muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              maxWidth: 200,
+                            }}
+                            title={pending.file.name}
+                          >
+                            {pending.file.name}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

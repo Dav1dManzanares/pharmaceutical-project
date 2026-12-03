@@ -84,6 +84,14 @@ vi.mock('../src/models/Notificacion.model.js', () => ({
   },
 }));
 
+vi.mock('../src/models/AlertaStock.model.js', () => ({
+  AlertaStock: {
+    findOne: vi.fn().mockReturnValue({ select: vi.fn().mockResolvedValue(null) }),
+    create: vi.fn().mockResolvedValue({}),
+    updateMany: vi.fn().mockResolvedValue({ modifiedCount: 0 }),
+  },
+}));
+
 import app from '../src/app.js';
 import {
   LEYENDA_COMPROBANTE,

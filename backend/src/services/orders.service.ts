@@ -10,6 +10,7 @@ import { Pedido, type IDetallePedido } from '../models/Pedido.model.js';
 import { Producto } from '../models/Producto.model.js';
 import { Promocion } from '../models/Promocion.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
+import { evaluateStockAlertForProductBranch } from './inventory.service.js';
 import {
   CanalNotificacion,
   CondicionVenta,
@@ -174,9 +175,24 @@ const buildComprobanteDTO = (
   leyenda: LEYENDA_COMPROBANTE,
 });
 
+const syncStockAlertsForOrderItems = async (
+  items: ReadonlyArray<{ productoId: unknown }>,
+  sucursalId: unknown,
+): Promise<void> => {
+  const branchIdStr = String(sucursalId);
+  for (const item of items) {
+    try {
+      await evaluateStockAlertForProductBranch(String(item.productoId), branchIdStr);
+    } catch {
+      // No bloquear la operación de pedido si falla la sincronización de alerta auxiliar
+    }
+  }
+};
+
 const releaseOrderReservations = async (
   items: ReadonlyArray<{ productoId: unknown; cantidad: number }>,
   sucursalId: unknown,
+  options: { skipAlertSync?: boolean } = {},
 ): Promise<void> => {
   for (const item of items) {
     await Existencia.updateOne({ productoId: item.productoId, sucursalId }, [
@@ -188,6 +204,9 @@ const releaseOrderReservations = async (
         },
       },
     ]);
+  }
+  if (!options.skipAlertSync) {
+    await syncStockAlertsForOrderItems(items, sucursalId);
   }
 };
 
@@ -521,7 +540,7 @@ export const createOrderFromCart = async (clienteId: string): Promise<Comprobant
       );
 
       if (!updated) {
-        await releaseOrderReservations(reservadas, carrito.sucursalId);
+        await releaseOrderReservations(reservadas, carrito.sucursalId, { skipAlertSync: true });
         const actual = await Existencia.findOne({
           productoId: item.productoId,
           sucursalId: carrito.sucursalId,
@@ -553,7 +572,7 @@ export const createOrderFromCart = async (clienteId: string): Promise<Comprobant
     }
   } catch (err) {
     if (!(err instanceof InsufficientStockError) && reservadas.length > 0) {
-      await releaseOrderReservations(reservadas, carrito.sucursalId);
+      await releaseOrderReservations(reservadas, carrito.sucursalId, { skipAlertSync: true });
     }
     throw err;
   }
@@ -576,13 +595,15 @@ export const createOrderFromCart = async (clienteId: string): Promise<Comprobant
       motivoCancelacion: null,
     });
   } catch (err) {
-    await releaseOrderReservations(reservadas, carrito.sucursalId);
+    await releaseOrderReservations(reservadas, carrito.sucursalId, { skipAlertSync: true });
     throw err;
   }
 
   carrito.items = [];
   carrito.fechaActualizacion = new Date();
   await carrito.save();
+
+  await syncStockAlertsForOrderItems(detalleItems, carrito.sucursalId);
 
   await registerOrderNotification({
     usuarioId: clienteId,
@@ -810,6 +831,7 @@ const deductDeliveredStock = async (
       },
     ]);
   }
+  await syncStockAlertsForOrderItems(items, sucursalId);
 };
 
 /**

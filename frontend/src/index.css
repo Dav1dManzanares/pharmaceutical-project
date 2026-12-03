@@ -1666,3 +1666,150 @@ textarea {
     width: 100%;
   }
 }
+
+/* ==========================================================================
+   Página de Sucursales y Horarios (HU-04)
+   ========================================================================== */
+.branches-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 20px;
+}
+
+.branch-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.branch-detail-card.is-selected {
+  border-color: var(--forest);
+  box-shadow: var(--shadow-soft);
+}
+
+.branch-detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.branch-detail-title {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--head);
+}
+
+.branch-detail-info {
+  display: grid;
+  gap: 12px;
+}
+
+.branch-info-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.branch-info-icon {
+  width: 32px;
+  height: 32px;
+}
+
+.branch-info-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.branch-info-value {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.branch-info-link {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--forest);
+}
+
+.branch-info-link:hover {
+  text-decoration: underline;
+}
+
+.branch-map-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.branch-schedule-box {
+  display: grid;
+  gap: 10px;
+  background: var(--surf);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+}
+
+.branch-schedule-section {
+  display: grid;
+  gap: 6px;
+}
+
+.branch-schedule-special {
+  display: grid;
+  gap: 6px;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid rgba(90, 66, 0, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.branch-schedule-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--fh);
+  font-size: 12px;
+  font-weight: 700;
+  color: inherit;
+}
+
+.branch-schedule-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.branch-schedule-fallback {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.branch-detail-actions {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.branch-detail-actions .btn {
+  flex: 1 1 150px;
+}
+
+@media (max-width: 720px) {
+  .branches-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -422,3 +422,34 @@ export const validatePriceRange = (
 export const getEffectiveProductPrice = (
   product: Pick<ProductCardDTO, 'precioRegular' | 'precioPromocional'>,
 ): number => product.precioPromocional ?? product.precioRegular;
+
+export interface BranchScheduleBreakdown {
+  regular: string[];
+  special: string[];
+}
+
+const SPECIAL_SCHEDULE_PATTERN = /festiv|feriad|especial|excepci|^domingos?\b/i;
+
+/**
+ * Separa los tramos de horario devueltos por el backend (separados por «|»)
+ * distinguiendo horarios habituales y horarios especiales o festivos sin inventar datos.
+ */
+export const splitBranchSchedule = (horario: string): BranchScheduleBreakdown => {
+  const segments = horario
+    .split('|')
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+
+  const regular: string[] = [];
+  const special: string[] = [];
+
+  for (const segment of segments) {
+    if (SPECIAL_SCHEDULE_PATTERN.test(normalizeSearchText(segment))) {
+      special.push(segment);
+    } else {
+      regular.push(segment);
+    }
+  }
+
+  return { regular, special };
+};

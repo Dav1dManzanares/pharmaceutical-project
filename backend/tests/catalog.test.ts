@@ -345,6 +345,9 @@ describe('HU-05 · Criterio 2: cada producto muestra su estado en la sucursal', 
       nombre: 'Acetaminofén',
       presentacion: 'Caja x 10',
       precio: 2.5,
+      precioRegular: 2.5,
+      precioPromocional: null,
+      porcentajeDescuento: null,
       condicionVenta: CondicionVenta.VENTA_LIBRE,
       categoriaId: ID_CATEGORIA,
       imagen: '/img/6b0e7441d09e1708b7e8d301.png',
@@ -585,6 +588,9 @@ describe('HU-06 · Criterio 3: cada resultado trae nombre, imagen, precio, dispo
         nombre: 'Amoxicilina',
         presentacion: 'Caja x 10',
         precio: 2.5,
+        precioRegular: 2.5,
+        precioPromocional: null,
+        porcentajeDescuento: null,
         condicionVenta: CondicionVenta.REQUIERE_RECETA,
         categoriaId: ID_CATEGORIA,
         imagen: '/img/6b0e7441d09e1708b7e8d305.png',
@@ -1011,5 +1017,193 @@ describe('HU-15 · GET /api/catalog/branches/nearest (sucursal más cercana con 
     const { status } = await pedir(`/api/catalog/branches/nearest?productId=${ID_PROD}`);
 
     expect(status).toBe(404);
+  });
+});
+
+describe('HU-11 · GET /api/catalog/offers y precios promocionales en catálogo', () => {
+  const ID_BRANCH = '6b0e7441d09e1708b7e8d151';
+  const ID_CAT = '6b0e7442d09e1708b7e8d157';
+  const ID_PROD_A = '6b0e7445d09e1708b7e8d170';
+  const ID_PROD_B = '6b0e7445d09e1708b7e8d171';
+
+  it('devuelve únicamente ofertas vigentes ordenadas por mayor ahorro con precio regular, promocional, % y stock', async () => {
+    const inicio = new Date('2026-12-01T00:00:00.000Z');
+    const fin = new Date('2026-12-31T23:59:59.000Z');
+
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d190',
+          productoId: ID_PROD_A,
+          precioPromocional: 8.0,
+          fechaInicio: inicio,
+          fechaFin: fin,
+        },
+        {
+          _id: '6b0e7449d09e1708b7e8d191',
+          productoId: ID_PROD_B,
+          precioPromocional: 3.0,
+          fechaInicio: inicio,
+          fechaFin: fin,
+        },
+      ]),
+    );
+    productoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: ID_PROD_A,
+          nombre: 'Ibuprofeno 400 mg',
+          presentacion: 'Caja x 20 tabletas',
+          precio: 10.0,
+          condicionVenta: CondicionVenta.VENTA_LIBRE,
+          categoriaId: ID_CAT,
+          imagenes: ['https://res.cloudinary.com/demo/ibu.png'],
+        },
+        {
+          _id: ID_PROD_B,
+          nombre: 'Acetaminofén 500 mg',
+          presentacion: 'Caja x 10 tabletas',
+          precio: 5.0,
+          condicionVenta: CondicionVenta.VENTA_LIBRE,
+          categoriaId: ID_CAT,
+          imagenes: [],
+        },
+      ]),
+    );
+    categoriaFindMock.mockReturnValueOnce(consulta([{ _id: ID_CAT, nombre: 'Analgésicos' }]));
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([
+        { productoId: ID_PROD_A, cantidad: 12, reservada: 2, umbralMinimo: 5 },
+        { productoId: ID_PROD_B, cantidad: 4, reservada: 4, umbralMinimo: 5 },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedir(`/api/catalog/offers?branchId=${ID_BRANCH}`);
+
+    expect(status).toBe(200);
+    expect(cuerpo.sucursal).toEqual({ id: ID_BRANCH, nombre: 'Sucursal Centro' });
+    const ofertas = cuerpo.ofertas as Array<{
+      id: string;
+      precioRegular: number;
+      precioPromocional: number;
+      porcentajeDescuento: number;
+      disponible: number;
+      estadoStock: string;
+      categoriaNombre: string;
+    }>;
+    expect(ofertas).toHaveLength(2);
+    // Primero -40% ($5 -> $3), luego -20% ($10 -> $8)
+    expect(ofertas[0]).toMatchObject({
+      id: ID_PROD_B,
+      precioRegular: 5,
+      precioPromocional: 3,
+      porcentajeDescuento: 40,
+      disponible: 0,
+      estadoStock: 'Agotado',
+      categoriaNombre: 'Analgésicos',
+    });
+    expect(ofertas[1]).toMatchObject({
+      id: ID_PROD_A,
+      precioRegular: 10,
+      precioPromocional: 8,
+      porcentajeDescuento: 20,
+      disponible: 10,
+      estadoStock: 'Disponible',
+    });
+    expect(promocionFindMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activa: true,
+        fechaInicio: { $lte: expect.any(Date) },
+        fechaFin: { $gte: expect.any(Date) },
+      }),
+    );
+  });
+
+  it('devuelve lista vacía si no hay promociones vigentes', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    promocionFindMock.mockReturnValueOnce(consulta([]));
+
+    const { status, cuerpo } = await pedir('/api/catalog/offers');
+
+    expect(status).toBe(200);
+    expect(cuerpo.ofertas).toEqual([]);
+  });
+
+  it('responde 400 si branchId tiene formato inválido y 404 si la sucursal no existe', async () => {
+    const invalido = await pedir('/api/catalog/offers?branchId=invalido');
+    expect(invalido.status).toBe(400);
+
+    findOneMock.mockReturnValueOnce(consulta(null));
+    const noExiste = await pedir(`/api/catalog/offers?branchId=${ID_BRANCH}`);
+    expect(noExiste.status).toBe(404);
+  });
+
+  it('enriquece GET /api/catalog/products con precioPromocional y porcentajeDescuento cuando hay oferta vigente', async () => {
+    const inicio = new Date('2026-12-01T00:00:00.000Z');
+    const fin = new Date('2026-12-31T23:59:59.000Z');
+
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    productoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: ID_PROD_A,
+          nombre: 'Ibuprofeno 400 mg',
+          presentacion: 'Caja x 20',
+          precio: 10,
+          condicionVenta: CondicionVenta.VENTA_LIBRE,
+          categoriaId: ID_CAT,
+          imagenes: [],
+        },
+        {
+          _id: ID_PROD_B,
+          nombre: 'Loratadina 10 mg',
+          presentacion: 'Caja x 10',
+          precio: 6,
+          condicionVenta: CondicionVenta.VENTA_LIBRE,
+          categoriaId: ID_CAT,
+          imagenes: [],
+        },
+      ]),
+    );
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([
+        { productoId: ID_PROD_A, cantidad: 10, reservada: 0, umbralMinimo: 5 },
+        { productoId: ID_PROD_B, cantidad: 8, reservada: 0, umbralMinimo: 5 },
+      ]),
+    );
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d199',
+          productoId: ID_PROD_A,
+          precioPromocional: 7.5,
+          fechaInicio: inicio,
+          fechaFin: fin,
+        },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedir(`/api/catalog/products?branchId=${ID_BRANCH}`);
+
+    expect(status).toBe(200);
+    const productos = cuerpo.productos as Array<{
+      id: string;
+      precioRegular: number;
+      precioPromocional: number | null;
+      porcentajeDescuento: number | null;
+    }>;
+    expect(productos[0]).toMatchObject({
+      id: ID_PROD_A,
+      precioRegular: 10,
+      precioPromocional: 7.5,
+      porcentajeDescuento: 25,
+    });
+    expect(productos[1]).toMatchObject({
+      id: ID_PROD_B,
+      precioRegular: 6,
+      precioPromocional: null,
+      porcentajeDescuento: null,
+    });
   });
 });

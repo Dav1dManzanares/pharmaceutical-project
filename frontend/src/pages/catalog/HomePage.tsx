@@ -1,22 +1,51 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
   MapPin,
+  Percent,
   ShieldCheck,
+  ShoppingCart,
   Store,
   Tag,
 } from 'lucide-react';
-import { getCatalogCategoriesRequest } from '../../api/catalog.api';
+import { addCartItemRequest } from '../../api/cart.api';
+import {
+  type CatalogOfferItem,
+  getCatalogCategoriesRequest,
+  getCatalogOffersRequest,
+} from '../../api/catalog.api';
 import { getApiErrorMessage } from '../../api/http';
-import type { CategoryDTO } from '../../types';
+import { ProductCard } from '../../components/ProductCard';
+import { useAuth } from '../../context/AuthContext';
+import { useBranch } from '../../context/BranchContext';
+import {
+  type CategoryDTO,
+  CondicionVenta,
+  type ProductCardDTO,
+  Rol,
+} from '../../types';
 
 export const HomePage = () => {
+  const navigate = useNavigate();
+  const { user, isAuthenticated } = useAuth();
+  const { selectedBranch, loading: loadingBranches } = useBranch();
+
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
   const [categoriesError, setCategoriesError] = useState<string | null>(null);
+
+  const [offers, setOffers] = useState<CatalogOfferItem[]>([]);
+  const [loadingOffers, setLoadingOffers] = useState<boolean>(true);
+  const [offersError, setOffersError] = useState<string | null>(null);
+  const [addingProductId, setAddingProductId] = useState<string | null>(null);
+  const [cartFeedback, setCartFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -42,6 +71,83 @@ export const HomePage = () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (loadingBranches) return;
+    let active = true;
+    const loadOffers = async () => {
+      setLoadingOffers(true);
+      setOffersError(null);
+      try {
+        const res = await getCatalogOffersRequest(selectedBranch?.id);
+        if (!active) return;
+        setOffers(res.ofertas.slice(0, 4));
+      } catch (err) {
+        if (!active) return;
+        setOffersError(getApiErrorMessage(err, 'No se pudieron cargar las ofertas vigentes.'));
+      } finally {
+        if (active) setLoadingOffers(false);
+      }
+    };
+
+    void loadOffers();
+    return () => {
+      active = false;
+    };
+  }, [loadingBranches, selectedBranch?.id]);
+
+  const handleAddOfferToCart = async (product: ProductCardDTO) => {
+    setCartFeedback(null);
+
+    if (product.condicionVenta === CondicionVenta.REQUIERE_RECETA) {
+      setCartFeedback({
+        type: 'error',
+        message: 'Disponible solo en farmacia presentando receta médica.',
+      });
+      return;
+    }
+
+    if (!isAuthenticated || !user) {
+      navigate('/login');
+      return;
+    }
+
+    if (user.rol !== Rol.CLIENTE) {
+      setCartFeedback({
+        type: 'error',
+        message: 'El carrito de compras está disponible únicamente para cuentas de cliente.',
+      });
+      return;
+    }
+
+    if (!selectedBranch) {
+      setCartFeedback({
+        type: 'error',
+        message: 'Selecciona una sucursal antes de agregar productos al carrito.',
+      });
+      return;
+    }
+
+    setAddingProductId(product.id);
+    try {
+      await addCartItemRequest({
+        sucursalId: selectedBranch.id,
+        productoId: product.id,
+        cantidad: 1,
+      });
+      setCartFeedback({
+        type: 'success',
+        message: `Se agregó "${product.nombre}" en oferta a tu carrito.`,
+      });
+    } catch (err) {
+      setCartFeedback({
+        type: 'error',
+        message: getApiErrorMessage(err, 'No se pudo agregar el producto al carrito.'),
+      });
+    } finally {
+      setAddingProductId(null);
+    }
+  };
 
   return (
     <div>
@@ -110,6 +216,105 @@ export const HomePage = () => {
             </Link>
           </div>
         </div>
+      </section>
+
+      {/* HU-11: Sección destacada de Ofertas vigentes */}
+      <section style={{ marginTop: 36 }}>
+        <div className="section-header">
+          <div>
+            <span className="badge badge-lime">
+              <Percent size={12} />
+              Descuentos vigentes
+            </span>
+            <h2 className="section-title" style={{ marginTop: 8 }}>
+              Ofertas destacadas
+            </h2>
+          </div>
+
+          <Link to="/ofertas" className="section-link">
+            <span>Ver todas las ofertas</span>
+            <ArrowRight size={14} />
+          </Link>
+        </div>
+
+        {cartFeedback && (
+          <div
+            className={`alert ${cartFeedback.type === 'success' ? 'alert-success' : 'alert-error'}`}
+            role="status"
+            style={{
+              marginBottom: 16,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {cartFeedback.type === 'success' ? (
+                <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
+              ) : (
+                <AlertCircle size={18} style={{ flexShrink: 0 }} />
+              )}
+              <span>{cartFeedback.message}</span>
+            </div>
+            {cartFeedback.type === 'success' && (
+              <Link to="/carrito" className="btn btn-sm">
+                <ShoppingCart size={13} />
+                <span>Ver carrito</span>
+              </Link>
+            )}
+          </div>
+        )}
+
+        {loadingOffers ? (
+          <div className="card">
+            <p style={{ margin: 0, color: 'var(--muted)' }}>Cargando ofertas vigentes...</p>
+          </div>
+        ) : offersError ? (
+          <div className="card">
+            <p style={{ margin: '0 0 12px', color: 'var(--muted)' }}>{offersError}</p>
+            <Link to="/ofertas" className="btn btn-soft">
+              Ir a ofertas
+            </Link>
+          </div>
+        ) : offers.length === 0 ? (
+          <div
+            className="card"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 14,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <strong style={{ color: 'var(--head)' }}>
+                No hay promociones vigentes en este momento
+              </strong>
+              <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: 13 }}>
+                Consulta nuestro catálogo actualizado por sucursal o vuelve pronto para nuevos
+                descuentos.
+              </p>
+            </div>
+            <Link to="/catalogo" className="btn btn-soft">
+              <span>Ver catálogo</span>
+              <ArrowRight size={14} />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid-4">
+            {offers.map((offer) => (
+              <ProductCard
+                key={offer.promocionId}
+                product={offer}
+                onAddToCart={(item) => void handleAddOfferToCart(item)}
+                adding={addingProductId === offer.id}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       <section style={{ marginTop: 36 }}>

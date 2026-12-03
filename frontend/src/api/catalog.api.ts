@@ -2,7 +2,17 @@
 import { http } from './http';
 import type { BranchDTO, CategoryDTO, CondicionVenta, ProductCardDTO } from '../types';
 
+export const SEARCH_MIN_LENGTH = 3;
+export const SEARCH_MAX_LENGTH = 100;
+
 export type CatalogSortOption = 'price_asc' | 'price_desc';
+
+export interface ProductSuggestionDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  condicionVenta: CondicionVenta;
+}
 
 export interface CatalogProductsParams {
   branchId: string;
@@ -161,7 +171,11 @@ export const getCatalogProductsRequest = async (
   if (params.onlyAvailable) {
     queryParams.onlyAvailable = true;
   }
-  if (params.search && params.search.trim().length >= 3) {
+  if (
+    params.search &&
+    params.search.trim().length >= SEARCH_MIN_LENGTH &&
+    params.search.trim().length <= SEARCH_MAX_LENGTH
+  ) {
     queryParams.search = params.search.trim();
   }
   if (params.categoryId) {
@@ -219,4 +233,125 @@ export const getCatalogProductsRequest = async (
     sucursal: data.sucursal,
     productos,
   };
+};
+
+export interface SearchValidationResult {
+  valid: boolean;
+  trimmed: string;
+  error: string | null;
+}
+
+/**
+ * Valida criterios de búsqueda antes de consultar el catálogo o sugerencias.
+ */
+export const validateCatalogSearchQuery = (rawQuery: string): SearchValidationResult => {
+  const trimmed = rawQuery.trim();
+  if (trimmed.length === 0) {
+    return {
+      valid: false,
+      trimmed,
+      error: `Ingresa al menos ${SEARCH_MIN_LENGTH} caracteres para buscar por nombre o componente activo.`,
+    };
+  }
+  if (trimmed.length < SEARCH_MIN_LENGTH) {
+    return {
+      valid: false,
+      trimmed,
+      error: `La búsqueda requiere al menos ${SEARCH_MIN_LENGTH} caracteres.`,
+    };
+  }
+  if (trimmed.length > SEARCH_MAX_LENGTH) {
+    return {
+      valid: false,
+      trimmed,
+      error: `La búsqueda admite como máximo ${SEARCH_MAX_LENGTH} caracteres.`,
+    };
+  }
+  return { valid: true, trimmed, error: null };
+};
+
+/**
+ * GET /api/catalog/products/suggestions?search=
+ */
+export const getProductSuggestionsRequest = async (
+  search: string,
+): Promise<ProductSuggestionDTO[]> => {
+  const { valid, trimmed } = validateCatalogSearchQuery(search);
+  if (!valid) return [];
+
+  const { data } = await http.get<{ sugerencias: ProductSuggestionDTO[] }>(
+    '/catalog/products/suggestions',
+    { params: { search: trimmed } },
+  );
+  return data.sugerencias;
+};
+
+const normalizeSearchText = (text: string): string =>
+  text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+const levenshteinDistance = (a: string, b: string): number => {
+  const dp: number[] = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      }
+      prev = temp;
+    }
+  }
+  return dp[b.length];
+};
+
+/**
+ * Sugiere nombres de medicamentos cercanos ante errores ortográficos leves en búsquedas sin resultados.
+ */
+export const findApproximateProductNames = (
+  query: string,
+  productNames: string[],
+  maxResults = 3,
+): string[] => {
+  const normalizedQuery = normalizeSearchText(query);
+  if (normalizedQuery.length < SEARCH_MIN_LENGTH) return [];
+
+  const maxAllowedDistance = normalizedQuery.length <= 5 ? 1 : 2;
+  const scored = new Map<string, number>();
+
+  for (const rawName of productNames) {
+    const normalizedName = normalizeSearchText(rawName);
+    if (!normalizedName) continue;
+
+    if (normalizedName.includes(normalizedQuery)) {
+      scored.set(rawName, 0);
+      continue;
+    }
+
+    const tokens = normalizedName.split(/\s+/).filter((token) => token.length >= 3);
+    let bestDistance = levenshteinDistance(normalizedQuery, normalizedName);
+
+    for (const token of tokens) {
+      const dist = levenshteinDistance(normalizedQuery, token);
+      if (dist < bestDistance) bestDistance = dist;
+    }
+
+    if (bestDistance <= maxAllowedDistance) {
+      const prev = scored.get(rawName);
+      if (prev === undefined || bestDistance < prev) {
+        scored.set(rawName, bestDistance);
+      }
+    }
+  }
+
+  return [...scored.entries()]
+    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+    .slice(0, maxResults)
+    .map(([name]) => name);
 };

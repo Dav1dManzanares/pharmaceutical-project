@@ -29,12 +29,16 @@ export const ProductCard = ({ product, onAddToCart, adding = false }: ProductCar
       </Link>
 
       <div className="product-card-body">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 11, color: 'var(--muted)' }}>{product.categoriaNombre}</span>
-          {requiresPrescription && (
+          {requiresPrescription ? (
             <span className="badge badge-peach" style={{ fontSize: 10, padding: '2px 8px' }}>
               <ShieldAlert size={11} />
               Venta con Receta
+            </span>
+          ) : (
+            <span className="badge badge-neutral" style={{ fontSize: 10, padding: '2px 8px' }}>
+              Venta libre
             </span>
           )}
         </div>

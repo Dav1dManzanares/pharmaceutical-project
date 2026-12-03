@@ -16,7 +16,10 @@ import {
 } from 'lucide-react';
 import { addCartItemRequest, revalidateCartRequest } from '../../api/cart.api';
 import {
+  SEARCH_MAX_LENGTH,
+  SEARCH_MIN_LENGTH,
   buildCategoryNameMap,
+  findApproximateProductNames,
   findCategoryInTree,
   getCatalogCategoriesRequest,
   getCatalogProductsRequest,
@@ -47,9 +50,15 @@ export const CatalogPage = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const rawSearch = (searchParams.get('search') ?? '').trim();
-  const activeSearch = rawSearch.length >= 3 ? rawSearch : undefined;
-  const searchTooShort = rawSearch.length > 0 && rawSearch.length < 3;
+  const activeSearch =
+    rawSearch.length >= SEARCH_MIN_LENGTH && rawSearch.length <= SEARCH_MAX_LENGTH
+      ? rawSearch
+      : undefined;
+  const searchTooShort = rawSearch.length > 0 && rawSearch.length < SEARCH_MIN_LENGTH;
+  const searchTooLong = rawSearch.length > SEARCH_MAX_LENGTH;
   const selectedCategoryId = (searchParams.get('categoryId') ?? '').trim();
+
+  const [knownProductNames, setKnownProductNames] = useState<string[]>([]);
 
   const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false);
   const [rawProducts, setRawProducts] = useState<CatalogProductItem[]>([]);
@@ -68,6 +77,7 @@ export const CatalogPage = () => {
   } | null>(null);
 
   const catalogRequestSeq = useRef<number>(0);
+  const cachedBranchNamesRef = useRef<Map<string, string[]>>(new Map());
 
   useEffect(() => {
     let active = true;
@@ -129,6 +139,17 @@ export const CatalogPage = () => {
       });
       if (seq !== catalogRequestSeq.current) return;
       setRawProducts(result.productos);
+
+      if (!activeSearch && !selectedCategoryId && !onlyAvailable) {
+        const names = result.productos.map((item) => item.nombre);
+        cachedBranchNamesRef.current.set(selectedBranch.id, names);
+        setKnownProductNames(names);
+      } else {
+        const cached = cachedBranchNamesRef.current.get(selectedBranch.id);
+        if (cached) {
+          setKnownProductNames(cached);
+        }
+      }
     } catch (err) {
       if (seq !== catalogRequestSeq.current) return;
       setProductsError(
@@ -156,6 +177,39 @@ export const CatalogPage = () => {
     void loadProducts();
   }, [loadProducts]);
 
+  useEffect(() => {
+    if (!selectedBranch || !activeSearch || loadingProducts || rawProducts.length > 0) {
+      return;
+    }
+    const cached = cachedBranchNamesRef.current.get(selectedBranch.id);
+    if (cached) {
+      setKnownProductNames(cached);
+      return;
+    }
+
+    let active = true;
+    const loadBranchNames = async () => {
+      try {
+        const res = await getCatalogProductsRequest({ branchId: selectedBranch.id });
+        if (!active) return;
+        const names = res.productos.map((item) => item.nombre);
+        cachedBranchNamesRef.current.set(selectedBranch.id, names);
+        setKnownProductNames(names);
+      } catch {
+        // Sin nombres de respaldo si falla la consulta auxiliar
+      }
+    };
+    void loadBranchNames();
+    return () => {
+      active = false;
+    };
+  }, [activeSearch, loadingProducts, rawProducts.length, selectedBranch]);
+
+  const approximateMatches = useMemo(() => {
+    if (!activeSearch || rawProducts.length > 0) return [];
+    return findApproximateProductNames(activeSearch, knownProductNames);
+  }, [activeSearch, knownProductNames, rawProducts.length]);
+
   const handleSelectBranchById = (branchId: string) => {
     if (!branchId) {
       setSelectedBranch(null);
@@ -166,10 +220,18 @@ export const CatalogPage = () => {
     setCartFeedback(null);
   };
 
+  const applySearchQuery = (query: string) => {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('search', query);
+    setSearchParams(nextParams);
+  };
+
   const handleClearSearch = () => {
     const nextParams = new URLSearchParams(searchParams);
-    nextParams.delete('search');
-    setSearchParams(nextParams);
+    if (nextParams.has('search')) {
+      nextParams.delete('search');
+      setSearchParams(nextParams);
+    }
   };
 
   const handleSelectCategory = (categoryId: string | null) => {
@@ -319,7 +381,7 @@ export const CatalogPage = () => {
         )}
       </div>
 
-      {/* Barra de selector de sucursal y filtro "Solo disponibles" */}
+      {/* Barra de selector de sucursal, filtro "Solo disponibles" y filtros activos */}
       <div className="catalog-toolbar">
         <div className="catalog-branch-control">
           <label htmlFor="catalog-branch-select" className="catalog-control-label">
@@ -370,10 +432,10 @@ export const CatalogPage = () => {
           </div>
         )}
 
-        {rawSearch && (
+        {activeSearch && (
           <div className="catalog-search-pill">
             <span>
-              Búsqueda: <strong>{rawSearch}</strong>
+              Búsqueda: <strong>{activeSearch}</strong>
             </span>
             <button
               type="button"
@@ -387,11 +449,13 @@ export const CatalogPage = () => {
         )}
       </div>
 
-      {searchTooShort && (
+      {(searchTooShort || searchTooLong) && (
         <div className="alert alert-warning" role="status">
           <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
           <div>
-            Para filtrar por búsqueda desde la barra superior, ingresa al menos 3 caracteres.
+            {searchTooLong
+              ? `La búsqueda admite como máximo ${SEARCH_MAX_LENGTH} caracteres.`
+              : `Para filtrar el catálogo por búsqueda, ingresa al menos ${SEARCH_MIN_LENGTH} caracteres.`}
           </div>
         </div>
       )}
@@ -701,16 +765,31 @@ export const CatalogPage = () => {
                     <span className="icon-circle icon-circle-lime" style={{ margin: '0 auto' }}>
                       <PackageOpen size={18} />
                     </span>
-                    <h2>Sin productos para mostrar</h2>
+                    <h2>{activeSearch ? 'Sin resultados' : 'Sin productos para mostrar'}</h2>
                     <p>
-                      {selectedCategoryLabel
-                        ? `No hay productos disponibles para "${selectedCategoryLabel}" en ${selectedBranch.nombre}${onlyAvailable || activeSearch ? ' con los filtros aplicados' : ''}.`
-                        : onlyAvailable
-                          ? `No hay productos con existencias disponibles en ${selectedBranch.nombre} con los filtros actuales.`
-                          : activeSearch
-                            ? `No encontramos medicamentos que coincidan con "${activeSearch}" en ${selectedBranch.nombre}.`
+                      {activeSearch
+                        ? `No encontramos medicamentos que coincidan con "${activeSearch}"${selectedCategoryLabel ? ` en "${selectedCategoryLabel}"` : ''} en ${selectedBranch.nombre}. Revisa la ortografía o amplía los filtros.`
+                        : selectedCategoryLabel
+                          ? `No hay productos disponibles para "${selectedCategoryLabel}" en ${selectedBranch.nombre}${onlyAvailable ? ' con los filtros aplicados' : ''}.`
+                          : onlyAvailable
+                            ? `No hay productos con existencias disponibles en ${selectedBranch.nombre} con los filtros actuales.`
                             : `No hay productos publicados disponibles para consultar en ${selectedBranch.nombre}.`}
                     </p>
+                    {approximateMatches.length > 0 && (
+                      <div className="catalog-typo-suggestions">
+                        <span>¿Quisiste decir?</span>
+                        {approximateMatches.map((suggestedName) => (
+                          <button
+                            key={suggestedName}
+                            type="button"
+                            className="badge badge-lime catalog-typo-btn"
+                            onClick={() => applySearchQuery(suggestedName)}
+                          >
+                            {suggestedName}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div
                       style={{
                         display: 'flex',

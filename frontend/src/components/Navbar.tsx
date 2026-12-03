@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
   Check,
@@ -14,10 +14,19 @@ import {
   ShieldPlus,
   ShoppingCart,
   User,
+  X,
 } from 'lucide-react';
+import {
+  SEARCH_MAX_LENGTH,
+  SEARCH_MIN_LENGTH,
+  getProductSuggestionsRequest,
+  validateCatalogSearchQuery,
+  type ProductSuggestionDTO,
+} from '../api/catalog.api';
+import { getApiErrorMessage } from '../api/http';
 import { getHomeRouteByRole, useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
-import { Rol } from '../types';
+import { CondicionVenta, Rol } from '../types';
 
 export const Navbar = () => {
   const { user, logout } = useAuth();
@@ -30,23 +39,52 @@ export const Navbar = () => {
     refreshBranches,
     cartRevalidationNotice,
   } = useBranch();
+
+  const navigate = useNavigate();
+  const location = useLocation();
+
   const [searchTerm, setSearchTerm] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchValidationError, setSearchValidationError] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<ProductSuggestionDTO[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
+
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const branchMenuRef = useRef<HTMLDivElement>(null);
-  const navigate = useNavigate();
+  const searchWrapperRef = useRef<HTMLDivElement>(null);
+  const suggestionsSeqRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!branchMenuOpen) return;
+    if (location.pathname !== '/catalogo') return;
+    const params = new URLSearchParams(location.search);
+    const urlSearch = params.get('search') ?? '';
+    setSearchTerm(urlSearch);
+    setSearchValidationError(null);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!branchMenuOpen && !suggestionsOpen && !searchValidationError && !searchFocused) return;
 
     const handlePointerDown = (event: MouseEvent) => {
-      if (branchMenuRef.current && !branchMenuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (branchMenuRef.current && !branchMenuRef.current.contains(target)) {
         setBranchMenuOpen(false);
+      }
+      if (searchWrapperRef.current && !searchWrapperRef.current.contains(target)) {
+        setSuggestionsOpen(false);
+        setSearchFocused(false);
+        setSearchValidationError(null);
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setBranchMenuOpen(false);
+        setSuggestionsOpen(false);
+        setSearchFocused(false);
+        setSearchValidationError(null);
       }
     };
 
@@ -56,12 +94,124 @@ export const Navbar = () => {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [branchMenuOpen]);
+  }, [branchMenuOpen, searchFocused, searchValidationError, suggestionsOpen]);
+
+  useEffect(() => {
+    const trimmed = searchTerm.trim();
+    if (
+      !suggestionsOpen ||
+      trimmed.length < SEARCH_MIN_LENGTH ||
+      trimmed.length > SEARCH_MAX_LENGTH
+    ) {
+      suggestionsSeqRef.current += 1;
+      setSuggestions([]);
+      setLoadingSuggestions(false);
+      setSuggestionsError(null);
+      return;
+    }
+
+    const seq = ++suggestionsSeqRef.current;
+    setLoadingSuggestions(true);
+    setSuggestionsError(null);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const list = await getProductSuggestionsRequest(trimmed);
+        if (seq !== suggestionsSeqRef.current) return;
+        setSuggestions(list);
+      } catch (err) {
+        if (seq !== suggestionsSeqRef.current) return;
+        setSuggestions([]);
+        setSuggestionsError(getApiErrorMessage(err, 'No se pudieron obtener sugerencias.'));
+      } finally {
+        if (seq === suggestionsSeqRef.current) {
+          setLoadingSuggestions(false);
+        }
+      }
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchTerm, suggestionsOpen]);
+
+  const navigateToCatalogSearch = (query: string | null) => {
+    const params =
+      location.pathname === '/catalogo'
+        ? new URLSearchParams(location.search)
+        : new URLSearchParams();
+
+    if (query) {
+      params.set('search', query);
+    } else {
+      params.delete('search');
+    }
+
+    const qs = params.toString();
+    navigate(qs ? `/catalogo?${qs}` : '/catalogo');
+  };
+
+  const handleSearchChange = (value: string) => {
+    setSearchTerm(value);
+    const trimmed = value.trim();
+
+    if (trimmed.length > SEARCH_MAX_LENGTH) {
+      setSearchValidationError(
+        `La búsqueda admite como máximo ${SEARCH_MAX_LENGTH} caracteres.`,
+      );
+      setSuggestionsOpen(false);
+    } else {
+      setSearchValidationError(null);
+      setSuggestionsOpen(trimmed.length >= SEARCH_MIN_LENGTH);
+    }
+
+    if (value === '' && location.pathname === '/catalogo') {
+      const currentParams = new URLSearchParams(location.search);
+      if (currentParams.has('search')) {
+        navigateToCatalogSearch(null);
+      }
+    }
+  };
 
   const handleSearch = (e: FormEvent) => {
     e.preventDefault();
-    const query = searchTerm.trim();
-    navigate(query ? `/catalogo?search=${encodeURIComponent(query)}` : '/catalogo');
+    const trimmed = searchTerm.trim();
+
+    if (trimmed.length === 0) {
+      setSearchValidationError(null);
+      setSuggestionsOpen(false);
+      navigateToCatalogSearch(null);
+      return;
+    }
+
+    const validation = validateCatalogSearchQuery(searchTerm);
+    if (!validation.valid) {
+      setSearchValidationError(validation.error);
+      setSuggestionsOpen(false);
+      return;
+    }
+
+    setSearchValidationError(null);
+    setSuggestionsOpen(false);
+    navigateToCatalogSearch(validation.trimmed);
+  };
+
+  const handleSelectSuggestion = (suggestion: ProductSuggestionDTO) => {
+    setSearchTerm(suggestion.nombre);
+    setSearchValidationError(null);
+    setSuggestionsOpen(false);
+    setSearchFocused(false);
+    navigateToCatalogSearch(suggestion.nombre);
+  };
+
+  const handleClearSearch = () => {
+    setSearchTerm('');
+    setSearchValidationError(null);
+    setSuggestions([]);
+    setSuggestionsOpen(false);
+    if (location.pathname === '/catalogo') {
+      navigateToCatalogSearch(null);
+    }
   };
 
   const handleLogout = async () => {
@@ -71,6 +221,13 @@ export const Navbar = () => {
 
   const isStaff = user && user.rol !== Rol.CLIENTE;
   const cartAdjustments = cartRevalidationNotice?.adjustedCount ?? 0;
+  const trimmedSearch = searchTerm.trim();
+  const showShortHint =
+    !suggestionsOpen &&
+    !searchValidationError &&
+    searchFocused &&
+    trimmedSearch.length > 0 &&
+    trimmedSearch.length < SEARCH_MIN_LENGTH;
 
   return (
     <header className="store-nav">
@@ -184,17 +341,102 @@ export const Navbar = () => {
         )}
       </div>
 
-      <form className="nav-search" onSubmit={handleSearch}>
-        <button type="submit" className="nav-search-btn" aria-label="Buscar medicamentos">
-          <Search size={15} />
-        </button>
-        <input
-          type="text"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="Buscar medicamentos o componentes..."
-        />
-      </form>
+      <div className="nav-search-wrapper" ref={searchWrapperRef}>
+        <form className="nav-search" onSubmit={handleSearch} noValidate>
+          <button type="submit" className="nav-search-btn" aria-label="Buscar medicamentos">
+            <Search size={15} />
+          </button>
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            onFocus={() => {
+              setSearchFocused(true);
+              if (
+                trimmedSearch.length >= SEARCH_MIN_LENGTH &&
+                trimmedSearch.length <= SEARCH_MAX_LENGTH
+              ) {
+                setSuggestionsOpen(true);
+              }
+            }}
+            placeholder="Buscar medicamentos o componentes..."
+            aria-label="Buscar medicamentos o componentes activos"
+            aria-autocomplete="list"
+            aria-expanded={suggestionsOpen}
+            aria-controls="nav-search-suggestions"
+            maxLength={120}
+          />
+          {searchTerm && (
+            <button
+              type="button"
+              className="nav-search-clear"
+              onClick={handleClearSearch}
+              aria-label="Limpiar búsqueda"
+              title="Limpiar búsqueda"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </form>
+
+        {suggestionsOpen && (
+          <div
+            id="nav-search-suggestions"
+            className="nav-search-dropdown"
+            role="listbox"
+            aria-label="Sugerencias de medicamentos"
+          >
+            {loadingSuggestions ? (
+              <div className="catalog-suggestion-empty">Buscando sugerencias...</div>
+            ) : suggestionsError ? (
+              <div className="catalog-suggestion-empty" style={{ color: 'var(--danger-text)' }}>
+                {suggestionsError}
+              </div>
+            ) : suggestions.length === 0 ? (
+              <div className="catalog-suggestion-empty">
+                Sin sugerencias para &quot;{trimmedSearch}&quot;. Presiona Enter para buscar o
+                revisa la ortografía.
+              </div>
+            ) : (
+              suggestions.map((suggestion) => {
+                const requiresPrescription =
+                  suggestion.condicionVenta === CondicionVenta.REQUIERE_RECETA;
+                return (
+                  <button
+                    key={suggestion.id}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    className="catalog-suggestion-item"
+                    onClick={() => handleSelectSuggestion(suggestion)}
+                  >
+                    <div className="catalog-suggestion-main">
+                      <strong>{suggestion.nombre}</strong>
+                      <span>{suggestion.presentacion}</span>
+                    </div>
+                    <span
+                      className={`badge ${requiresPrescription ? 'badge-peach' : 'badge-neutral'}`}
+                      style={{ fontSize: 10, padding: '2px 8px', flexShrink: 0 }}
+                    >
+                      {requiresPrescription ? 'Venta con Receta' : 'Venta libre'}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {(searchValidationError || showShortHint) && (
+          <div
+            className={`nav-search-hint${searchValidationError ? ' is-error' : ''}`}
+            role={searchValidationError ? 'alert' : 'status'}
+          >
+            {searchValidationError ??
+              `Escribe al menos ${SEARCH_MIN_LENGTH} caracteres para ver sugerencias y buscar.`}
+          </div>
+        )}
+      </div>
 
       <nav className="nav-links" aria-label="Navegación principal">
         <NavLink to="/catalogo" className="nav-link">

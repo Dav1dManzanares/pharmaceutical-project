@@ -525,6 +525,7 @@ export const splitBranchSchedule = (horario: string): BranchScheduleBreakdown =>
 
 export interface CatalogOfferItem extends ProductCardDTO {
   promocionId: string;
+  categoriaId?: string;
   precioPromocional: number;
   porcentajeDescuento: number;
   fechaInicio: string;
@@ -603,4 +604,192 @@ export const getCatalogOffersRequest = async (
     sucursal: data.sucursal,
     ofertas,
   };
+};
+
+export type RelatedMatchCriteria = 'COMPONENTE_ACTIVO' | 'CATEGORIA';
+
+export interface RelatedProductItem extends ProductCardDTO {
+  categoriaId?: string;
+  componentesActivos: string;
+  criterioRelacion: RelatedMatchCriteria;
+}
+
+interface RelatedProductApiItem {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  componentesActivos: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen?: string | null;
+  imagenes?: string[];
+  disponible: number;
+  estadoStock: string;
+  criterioRelacion: RelatedMatchCriteria;
+}
+
+interface RelatedProductsApiResponse {
+  sucursal: { id: string; nombre: string };
+  productoPrincipalAgotado: boolean;
+  relacionados: RelatedProductApiItem[];
+}
+
+export interface RelatedProductsResponse {
+  sucursal: { id: string; nombre: string };
+  productoPrincipalAgotado: boolean;
+  relacionados: RelatedProductItem[];
+}
+
+/**
+ * HU-12: Obtiene hasta 5 productos similares por mismo componente activo o categoría,
+ * priorizando los disponibles en la sucursal seleccionada.
+ * GET /api/catalog/products/:id/related?branchId=
+ */
+export const getRelatedProductsRequest = async (
+  productId: string,
+  branchId: string,
+): Promise<RelatedProductsResponse> => {
+  const { data } = await http.get<RelatedProductsApiResponse>(
+    `/catalog/products/${productId}/related`,
+    { params: { branchId } },
+  );
+
+  const relacionados: RelatedProductItem[] = (data.relacionados ?? []).map((item) => {
+    const disponible = Math.max(0, item.disponible);
+    const estadoStock = normalizeStockStatus(item.estadoStock, disponible);
+    const imagenes =
+      item.imagenes && item.imagenes.length > 0
+        ? item.imagenes
+        : item.imagen
+          ? [item.imagen]
+          : [];
+
+    return {
+      id: item.id,
+      nombre: item.nombre,
+      presentacion: item.presentacion,
+      componentesActivos: item.componentesActivos,
+      categoriaId: item.categoriaId,
+      categoriaNombre: item.categoriaNombre || 'Medicamento',
+      precioRegular: item.precioRegular,
+      precioPromocional: item.precioPromocional ?? null,
+      porcentajeDescuento: item.porcentajeDescuento ?? null,
+      condicionVenta: item.condicionVenta,
+      disponible,
+      estadoStock,
+      imagenes,
+      criterioRelacion: item.criterioRelacion,
+    };
+  });
+
+  return {
+    sucursal: data.sucursal,
+    productoPrincipalAgotado: Boolean(data.productoPrincipalAgotado),
+    relacionados,
+  };
+};
+
+export interface FavoriteProductItem extends ProductCardDTO {
+  categoriaId?: string;
+  fechaAgregado: string;
+}
+
+interface FavoriteProductApiItem {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen?: string | null;
+  imagenes?: string[];
+  disponible: number;
+  estadoStock: string;
+  fechaAgregado: string;
+}
+
+interface FavoritesApiResponse {
+  sucursal: { id: string; nombre: string } | null;
+  favoritos: FavoriteProductApiItem[];
+}
+
+export interface FavoritesResponse {
+  sucursal: { id: string; nombre: string } | null;
+  favoritos: FavoriteProductItem[];
+}
+
+export interface FavoriteMutationResponse {
+  message: string;
+  productoId: string;
+  esFavorito: boolean;
+}
+
+/**
+ * HU-13: Lista los medicamentos favoritos del cliente autenticado.
+ * GET /api/catalog/favorites?branchId=
+ */
+export const getFavoritesRequest = async (branchId?: string): Promise<FavoritesResponse> => {
+  const params = branchId ? { branchId } : undefined;
+  const { data } = await http.get<FavoritesApiResponse>('/catalog/favorites', { params });
+
+  const favoritos: FavoriteProductItem[] = (data.favoritos ?? []).map((item) => {
+    const disponible = Math.max(0, item.disponible);
+    const estadoStock = normalizeStockStatus(item.estadoStock, disponible);
+    const imagenes =
+      item.imagenes && item.imagenes.length > 0
+        ? item.imagenes
+        : item.imagen
+          ? [item.imagen]
+          : [];
+
+    return {
+      id: item.id,
+      nombre: item.nombre,
+      presentacion: item.presentacion,
+      categoriaId: item.categoriaId,
+      categoriaNombre: item.categoriaNombre || 'Medicamento',
+      precioRegular: item.precioRegular,
+      precioPromocional: item.precioPromocional ?? null,
+      porcentajeDescuento: item.porcentajeDescuento ?? null,
+      condicionVenta: item.condicionVenta,
+      disponible,
+      estadoStock,
+      imagenes,
+      fechaAgregado: item.fechaAgregado,
+    };
+  });
+
+  return {
+    sucursal: data.sucursal,
+    favoritos,
+  };
+};
+
+/**
+ * HU-13: Marca un producto como favorito del cliente autenticado.
+ * POST /api/catalog/favorites/:productId
+ */
+export const addFavoriteRequest = async (
+  productId: string,
+): Promise<FavoriteMutationResponse> => {
+  const { data } = await http.post<FavoriteMutationResponse>(`/catalog/favorites/${productId}`);
+  return data;
+};
+
+/**
+ * HU-13: Quita un producto de los favoritos del cliente autenticado.
+ * DELETE /api/catalog/favorites/:productId
+ */
+export const removeFavoriteRequest = async (
+  productId: string,
+): Promise<FavoriteMutationResponse> => {
+  const { data } = await http.delete<FavoriteMutationResponse>(`/catalog/favorites/${productId}`);
+  return data;
 };

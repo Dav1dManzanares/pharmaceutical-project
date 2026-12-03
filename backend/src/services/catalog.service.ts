@@ -3,6 +3,7 @@ import { AppError } from '../middlewares/error.middleware.js';
 import { Categoria } from '../models/Categoria.model.js';
 import { EventoConsulta } from '../models/EventoConsulta.model.js';
 import { Existencia } from '../models/Existencia.model.js';
+import { Favorito } from '../models/Favorito.model.js';
 import { Producto } from '../models/Producto.model.js';
 import { Promocion } from '../models/Promocion.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
@@ -393,7 +394,7 @@ interface PromocionActivaResumen {
 }
 
 const calcularPorcentajeAhorro = (precioRegular: number, precioPromocional: number): number =>
-  Math.round(((precioRegular - precioPromocional) / precioRegular) * 100);
+  Math.max(1, Math.round(((precioRegular - precioPromocional) / precioRegular) * 100));
 
 const obtenerMejoresPromocionesPorProducto = async (
   productIds: unknown[],
@@ -630,13 +631,6 @@ export const listProductsByBranch = async (
     queryProductos.categoriaId = { $in: categoriasIds };
   }
 
-  if (filtros?.minPrice !== undefined || filtros?.maxPrice !== undefined) {
-    const rangoPrecio: Record<string, number> = {};
-    if (filtros.minPrice !== undefined) rangoPrecio.$gte = filtros.minPrice;
-    if (filtros.maxPrice !== undefined) rangoPrecio.$lte = filtros.maxPrice;
-    queryProductos.precio = rangoPrecio;
-  }
-
   const productos = await Producto.find(queryProductos)
     .select('nombre presentacion precio condicionVenta categoriaId imagenes')
     .sort(construirOrdenCatalogo(filtros?.sort))
@@ -656,7 +650,7 @@ export const listProductsByBranch = async (
 
   const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
 
-  const catalogo = productos.map((p): ProductoSucursalDTO => {
+  let catalogo = productos.map((p): ProductoSucursalDTO => {
     const existencia = existenciaPorProducto.get(String(p._id));
     const { disponible, estadoStock } = existencia
       ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
@@ -667,12 +661,13 @@ export const listProductsByBranch = async (
     const precioPromocional = tienePromoValida ? promo!.precioPromocional : null;
     const porcentajeDescuento =
       precioPromocional !== null ? calcularPorcentajeAhorro(p.precio, precioPromocional) : null;
+    const precioEfectivo = precioPromocional ?? p.precio;
 
     return {
       id: String(p._id),
       nombre: p.nombre,
       presentacion: p.presentacion,
-      precio: p.precio,
+      precio: precioEfectivo,
       precioRegular: p.precio,
       precioPromocional,
       porcentajeDescuento,
@@ -683,6 +678,19 @@ export const listProductsByBranch = async (
       estadoStock,
     };
   });
+
+  if (filtros?.minPrice !== undefined) {
+    catalogo = catalogo.filter((p) => p.precio >= filtros.minPrice!);
+  }
+  if (filtros?.maxPrice !== undefined) {
+    catalogo = catalogo.filter((p) => p.precio <= filtros.maxPrice!);
+  }
+
+  if (filtros?.sort === 'price_asc') {
+    catalogo.sort((a, b) => a.precio - b.precio || a.nombre.localeCompare(b.nombre, 'es'));
+  } else if (filtros?.sort === 'price_desc') {
+    catalogo.sort((a, b) => b.precio - a.precio || a.nombre.localeCompare(b.nombre, 'es'));
+  }
 
   return {
     sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
@@ -708,7 +716,7 @@ export const listOffersByBranch = async (branchId?: string): Promise<OfertasSucu
       throw new AppError('Sucursal no encontrada.', 404);
     }
   } else {
-    sucursal = await Sucursal.findOne({ activa: true }).select('nombre').lean();
+    sucursal = await Sucursal.findOne({ activa: true }).sort({ nombre: 1 }).select('nombre').lean();
   }
 
   const ahora = new Date();
@@ -820,6 +828,70 @@ export const listOffersByBranch = async (branchId?: string): Promise<OfertasSucu
 // HU-08 y HU-09: Detalle completo del producto + EventoConsulta
 // ---------------------------------------------------------------------------
 
+export const MAX_PRODUCTOS_RELACIONADOS = 5;
+
+export type CriterioRelacion = 'COMPONENTE_ACTIVO' | 'CATEGORIA';
+
+export interface ProductoRelacionadoDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  componentesActivos: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen: string | null;
+  imagenes: string[];
+  disponible: number;
+  estadoStock: EstadoStock;
+  criterioRelacion: CriterioRelacion;
+}
+
+export interface ProductosRelacionadosDTO {
+  sucursal: { id: string; nombre: string };
+  productoPrincipalAgotado: boolean;
+  relacionados: ProductoRelacionadoDTO[];
+}
+
+const STOPWORDS_COMPONENTE = new Set([
+  'para',
+  'con',
+  'sin',
+  'cada',
+  'tableta',
+  'tabletas',
+  'capsula',
+  'capsulas',
+  'jarabe',
+  'frasco',
+  'crema',
+  'solucion',
+  'oral',
+  'acido',
+  'oxido',
+  'clorhidrato',
+  'trihidrato',
+  'dihidrato',
+  'monohidrato',
+  'etilico',
+]);
+
+export const extraerTokensComponenteActivo = (texto: string): string[] => {
+  const limpio = normalizarTexto(texto)
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:mg|ml|mcg|gr|g|ui|%)?\b/g, ' ')
+    .replace(/[^a-z\s]/g, ' ');
+
+  const tokens = limpio
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 4 && !STOPWORDS_COMPONENTE.has(t));
+
+  return Array.from(new Set(tokens));
+};
+
 export interface ProductoDetalleDTO {
   id: string;
   nombre: string;
@@ -928,5 +1000,373 @@ export const getProductDetailByBranch = async (
     imagenes: producto.imagenes ?? [],
     disponible,
     estadoStock,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-12: Productos relacionados (mismo componente activo o categoría)
+// ---------------------------------------------------------------------------
+
+/**
+ * Devuelve hasta 5 productos publicados alternativos al producto indicado,
+ * excluyendo el producto actual, basados en mismo componente activo o misma
+ * categoría y priorizando aquellos con existencias disponibles en la sucursal.
+ */
+export const listRelatedProductsByBranch = async (
+  productId: string,
+  branchId: string,
+): Promise<ProductosRelacionadosDTO> => {
+  const sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+  if (!sucursal) {
+    throw new AppError('Sucursal no encontrada.', 404);
+  }
+
+  const productoPrincipal = await Producto.findOne({
+    _id: productId,
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select('nombre componentesActivos categoriaId')
+    .lean();
+
+  if (!productoPrincipal) {
+    throw new AppError('Producto no encontrado.', 404);
+  }
+
+  const [existenciaPrincipal, categoriaPrincipal] = await Promise.all([
+    Existencia.findOne({ productoId: productoPrincipal._id, sucursalId: branchId })
+      .select('cantidad reservada umbralMinimo')
+      .lean(),
+    Categoria.findById(productoPrincipal.categoriaId)
+      .select('nombre categoriaPadreId')
+      .lean(),
+  ]);
+
+  const stockPrincipal = existenciaPrincipal
+    ? calcularEstadoStock(
+        existenciaPrincipal.cantidad,
+        existenciaPrincipal.reservada ?? 0,
+        existenciaPrincipal.umbralMinimo,
+      )
+    : { disponible: 0, estadoStock: 'Agotado' as const };
+
+  // Categorías relacionadas: la propia categoría + familia (padre e hijas/hermanas activas)
+  const categoriaPrincipalId = String(productoPrincipal.categoriaId);
+  const familyCategoryIds = new Set<string>([categoriaPrincipalId]);
+
+  const rootCategoryId = categoriaPrincipal?.categoriaPadreId
+    ? String(categoriaPrincipal.categoriaPadreId)
+    : categoriaPrincipalId;
+
+  if (rootCategoryId !== categoriaPrincipalId) {
+    familyCategoryIds.add(rootCategoryId);
+  }
+
+  const subcategoriasQuery = Categoria.find({
+    categoriaPadreId: rootCategoryId,
+    activa: true,
+  });
+  const subcategorias = subcategoriasQuery
+    ? await subcategoriasQuery.select('_id').lean()
+    : [];
+  for (const sub of subcategorias) {
+    familyCategoryIds.add(String(sub._id));
+  }
+
+  const tokensComponente = extraerTokensComponenteActivo(productoPrincipal.componentesActivos);
+  const orConditions: Record<string, unknown>[] = [
+    { categoriaId: { $in: Array.from(familyCategoryIds) } },
+  ];
+
+  for (const token of tokensComponente) {
+    orConditions.push({
+      componentesActivos: construirPatronBusqueda(token),
+    });
+  }
+
+  const candidatos = await Producto.find({
+    _id: { $ne: productoPrincipal._id },
+    estado: EstadoProducto.PUBLICADO,
+    $or: orConditions,
+  })
+    .select('nombre presentacion componentesActivos precio condicionVenta categoriaId imagenes')
+    .lean();
+
+  if (candidatos.length === 0) {
+    return {
+      sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
+      productoPrincipalAgotado: stockPrincipal.estadoStock === 'Agotado',
+      relacionados: [],
+    };
+  }
+
+  const candidateIds = candidatos.map((c) => c._id);
+  const candidateCatIds = Array.from(new Set(candidatos.map((c) => String(c.categoriaId))));
+  const ahora = new Date();
+
+  const [existencias, categorias, promocionesPorProducto] = await Promise.all([
+    Existencia.find({
+      sucursalId: branchId,
+      productoId: { $in: candidateIds },
+    })
+      .select('productoId cantidad reservada umbralMinimo')
+      .lean(),
+    Categoria.find({ _id: { $in: candidateCatIds } })
+      .select('nombre')
+      .lean(),
+    obtenerMejoresPromocionesPorProducto(candidateIds, ahora),
+  ]);
+
+  const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
+  const categoriaNombrePorId = new Map(categorias.map((c) => [String(c._id), c.nombre]));
+  const tokensPrincipalSet = new Set(tokensComponente);
+
+  const puntuados = candidatos.map((candidato) => {
+    const tokensCandidato = extraerTokensComponenteActivo(candidato.componentesActivos);
+    const coincideComponente =
+      tokensPrincipalSet.size > 0 && tokensCandidato.some((t) => tokensPrincipalSet.has(t));
+    const mismaCategoriaExacta = String(candidato.categoriaId) === categoriaPrincipalId;
+
+    const existencia = existenciaPorProducto.get(String(candidato._id));
+    const { disponible, estadoStock } = existencia
+      ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+      : { disponible: 0, estadoStock: 'Agotado' as const };
+
+    const promo = promocionesPorProducto.get(String(candidato._id));
+    const tienePromoValida = Boolean(promo && promo.precioPromocional < candidato.precio);
+    const precioPromocional = tienePromoValida ? promo!.precioPromocional : null;
+    const porcentajeDescuento =
+      precioPromocional !== null
+        ? calcularPorcentajeAhorro(candidato.precio, precioPromocional)
+        : null;
+
+    const imagenes = candidato.imagenes ?? [];
+
+    const dto: ProductoRelacionadoDTO = {
+      id: String(candidato._id),
+      nombre: candidato.nombre,
+      presentacion: candidato.presentacion,
+      componentesActivos: candidato.componentesActivos,
+      categoriaId: String(candidato.categoriaId),
+      categoriaNombre: categoriaNombrePorId.get(String(candidato.categoriaId)) ?? 'Medicamento',
+      precioRegular: candidato.precio,
+      precioPromocional,
+      porcentajeDescuento,
+      condicionVenta: candidato.condicionVenta,
+      imagen: imagenes[0] ?? null,
+      imagenes,
+      disponible,
+      estadoStock,
+      criterioRelacion: coincideComponente ? 'COMPONENTE_ACTIVO' : 'CATEGORIA',
+    };
+
+    return {
+      dto,
+      tieneStock: disponible > 0 ? 1 : 0,
+      coincideComponente: coincideComponente ? 1 : 0,
+      mismaCategoriaExacta: mismaCategoriaExacta ? 1 : 0,
+    };
+  });
+
+  puntuados.sort(
+    (a, b) =>
+      b.tieneStock - a.tieneStock ||
+      b.coincideComponente - a.coincideComponente ||
+      b.mismaCategoriaExacta - a.mismaCategoriaExacta ||
+      b.dto.disponible - a.dto.disponible ||
+      a.dto.nombre.localeCompare(b.dto.nombre, 'es'),
+  );
+
+  return {
+    sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
+    productoPrincipalAgotado: stockPrincipal.estadoStock === 'Agotado',
+    relacionados: puntuados.slice(0, MAX_PRODUCTOS_RELACIONADOS).map((item) => item.dto),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-13: Favoritos del cliente autenticado (persistentes en MongoDB)
+// ---------------------------------------------------------------------------
+
+export interface FavoritoProductoDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen: string | null;
+  imagenes: string[];
+  disponible: number;
+  estadoStock: EstadoStock;
+  fechaAgregado: string;
+}
+
+export interface FavoritosClienteDTO {
+  sucursal: { id: string; nombre: string } | null;
+  favoritos: FavoritoProductoDTO[];
+}
+
+export const listClientFavorites = async (
+  clienteId: string,
+  branchId?: string,
+): Promise<FavoritosClienteDTO> => {
+  let sucursal: { _id: unknown; nombre: string } | null = null;
+
+  if (branchId) {
+    sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+    if (!sucursal) {
+      throw new AppError('Sucursal no encontrada.', 404);
+    }
+  } else {
+    sucursal = await Sucursal.findOne({ activa: true }).sort({ nombre: 1 }).select('nombre').lean();
+  }
+
+  const registros = await Favorito.find({ clienteId })
+    .sort({ fechaAgregado: -1 })
+    .select('productoId fechaAgregado')
+    .lean();
+
+  if (registros.length === 0) {
+    return {
+      sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+      favoritos: [],
+    };
+  }
+
+  const productIds = registros.map((r) => r.productoId);
+  const productos = await Producto.find({
+    _id: { $in: productIds },
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select('nombre presentacion precio condicionVenta categoriaId imagenes')
+    .lean();
+
+  if (productos.length === 0) {
+    return {
+      sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+      favoritos: [],
+    };
+  }
+
+  const productoPorId = new Map(productos.map((p) => [String(p._id), p]));
+  const categoriaIds = Array.from(new Set(productos.map((p) => String(p.categoriaId))));
+  const ahora = new Date();
+
+  const [categorias, existencias, promocionesPorProducto] = await Promise.all([
+    Categoria.find({ _id: { $in: categoriaIds } })
+      .select('nombre')
+      .lean(),
+    sucursal
+      ? Existencia.find({
+          sucursalId: sucursal._id,
+          productoId: { $in: productos.map((p) => p._id) },
+        })
+          .select('productoId cantidad reservada umbralMinimo')
+          .lean()
+      : Promise.resolve([]),
+    obtenerMejoresPromocionesPorProducto(
+      productos.map((p) => p._id),
+      ahora,
+    ),
+  ]);
+
+  const categoriaNombrePorId = new Map(categorias.map((c) => [String(c._id), c.nombre]));
+  const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
+
+  const favoritos: FavoritoProductoDTO[] = [];
+  for (const reg of registros) {
+    const p = productoPorId.get(String(reg.productoId));
+    if (!p) continue;
+
+    const existencia = existenciaPorProducto.get(String(p._id));
+    const { disponible, estadoStock } = existencia
+      ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+      : { disponible: 0, estadoStock: 'Agotado' as const };
+
+    const promo = promocionesPorProducto.get(String(p._id));
+    const tienePromoValida = Boolean(promo && promo.precioPromocional < p.precio);
+    const precioPromocional = tienePromoValida ? promo!.precioPromocional : null;
+    const porcentajeDescuento =
+      precioPromocional !== null ? calcularPorcentajeAhorro(p.precio, precioPromocional) : null;
+
+    const imagenes = p.imagenes ?? [];
+    favoritos.push({
+      id: String(p._id),
+      nombre: p.nombre,
+      presentacion: p.presentacion,
+      categoriaId: String(p.categoriaId),
+      categoriaNombre: categoriaNombrePorId.get(String(p.categoriaId)) ?? 'Medicamento',
+      precioRegular: p.precio,
+      precioPromocional,
+      porcentajeDescuento,
+      condicionVenta: p.condicionVenta,
+      imagen: imagenes[0] ?? null,
+      imagenes,
+      disponible,
+      estadoStock,
+      fechaAgregado: new Date(reg.fechaAgregado).toISOString(),
+    });
+  }
+
+  return {
+    sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+    favoritos,
+  };
+};
+
+export const addClientFavorite = async (
+  clienteId: string,
+  productId: string,
+): Promise<{ message: string; productoId: string; esFavorito: boolean }> => {
+  const producto = await Producto.findOne({
+    _id: productId,
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select('_id')
+    .lean();
+
+  if (!producto) {
+    throw new AppError('Producto no encontrado.', 404);
+  }
+
+  try {
+    await Favorito.findOneAndUpdate(
+      { clienteId, productoId: producto._id },
+      {
+        $setOnInsert: {
+          clienteId,
+          productoId: producto._id,
+          fechaAgregado: new Date(),
+        },
+      },
+      { upsert: true, new: true },
+    );
+  } catch (err) {
+    const mongoErr = err as { code?: number };
+    if (mongoErr?.code !== 11000) {
+      throw err;
+    }
+  }
+
+  return {
+    message: 'Producto agregado a tus favoritos.',
+    productoId: String(producto._id),
+    esFavorito: true,
+  };
+};
+
+export const removeClientFavorite = async (
+  clienteId: string,
+  productId: string,
+): Promise<{ message: string; productoId: string; esFavorito: boolean }> => {
+  await Favorito.deleteOne({ clienteId, productoId: productId });
+
+  return {
+    message: 'Producto eliminado de tus favoritos.',
+    productoId: productId,
+    esFavorito: false,
   };
 };

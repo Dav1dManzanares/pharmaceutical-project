@@ -15,6 +15,10 @@ const {
   categoriaFindByIdMock,
   promocionFindMock,
   eventoConsultaCreateMock,
+  favoritoFindMock,
+  favoritoFindOneAndUpdateMock,
+  favoritoDeleteOneMock,
+  usuarioFindByIdMock,
 } = vi.hoisted(() => ({
   findMock: vi.fn(),
   findOneMock: vi.fn(),
@@ -27,6 +31,10 @@ const {
   categoriaFindByIdMock: vi.fn(),
   promocionFindMock: vi.fn(),
   eventoConsultaCreateMock: vi.fn(),
+  favoritoFindMock: vi.fn(),
+  favoritoFindOneAndUpdateMock: vi.fn(),
+  favoritoDeleteOneMock: vi.fn(),
+  usuarioFindByIdMock: vi.fn(),
 }));
 
 vi.mock('../src/models/Sucursal.model.js', () => ({
@@ -57,6 +65,18 @@ vi.mock('../src/models/EventoConsulta.model.js', () => ({
   EventoConsulta: { create: eventoConsultaCreateMock },
 }));
 
+vi.mock('../src/models/Favorito.model.js', () => ({
+  Favorito: {
+    find: favoritoFindMock,
+    findOneAndUpdate: favoritoFindOneAndUpdateMock,
+    deleteOne: favoritoDeleteOneMock,
+  },
+}));
+
+vi.mock('../src/models/Usuario.model.js', () => ({
+  Usuario: { findById: usuarioFindByIdMock },
+}));
+
 import app from '../src/app.js';
 import { AppError } from '../src/middlewares/error.middleware.js';
 import {
@@ -69,7 +89,8 @@ import {
   parseHorario,
   suggestProducts,
 } from '../src/services/catalog.service.js';
-import { CondicionVenta, EstadoProducto } from '../src/types/enums.js';
+import { CondicionVenta, EstadoCuenta, EstadoProducto, Rol } from '../src/types/enums.js';
+import { signAuthToken } from '../src/utils/jwt.js';
 
 const HORARIO_CENTRO =
   'Lunes a Sábado 7:00 a. m. - 9:00 p. m. | Domingos y festivos 8:00 a. m. - 6:00 p. m.';
@@ -111,6 +132,10 @@ beforeEach(() => {
   categoriaFindByIdMock.mockReset();
   promocionFindMock.mockReset();
   eventoConsultaCreateMock.mockReset();
+  favoritoFindMock.mockReset();
+  favoritoFindOneAndUpdateMock.mockReset();
+  favoritoDeleteOneMock.mockReset();
+  usuarioFindByIdMock.mockReset();
 });
 
 /** Simula una consulta encadenable de Mongoose (.select().sort().limit().lean()) que resuelve con el resultado dado. */
@@ -761,40 +786,111 @@ describe('HU-07 · Árbol de categorías y filtro categoryId', () => {
 // ===========================================================================
 
 describe('HU-10 · Rango de precios y ordenamiento en catálogo', () => {
-  it('filtra por minPrice y maxPrice y ordena ascendente con sort=price_asc', async () => {
-    const prodQuery = consulta([]);
+  it('filtra por minPrice y maxPrice y ordena ascendente con sort=price_asc considerando precio promocional vigente', async () => {
+    const prodQuery = consulta([
+      {
+        _id: '6b0e7441d09e1708b7e8d401',
+        nombre: 'Producto Caro en Oferta',
+        presentacion: 'Caja x 10',
+        precio: 12,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d402',
+        nombre: 'Producto Regular Medio',
+        presentacion: 'Caja x 10',
+        precio: 6,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d403',
+        nombre: 'Producto Fuera de Rango',
+        presentacion: 'Caja x 10',
+        precio: 15,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+    ]);
     findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
     productoFindMock.mockReturnValueOnce(prodQuery);
     existenciaFindMock.mockReturnValueOnce(consulta([]));
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d499',
+          productoId: '6b0e7441d09e1708b7e8d401',
+          precioPromocional: 5.5,
+          fechaInicio: new Date('2026-12-01T00:00:00.000Z'),
+          fechaFin: new Date('2026-12-31T23:59:59.000Z'),
+        },
+      ]),
+    );
 
-    const { status } = await pedir(
+    const { status, cuerpo } = await pedir(
       `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=3&maxPrice=8.5&sort=price_asc`,
     );
 
     expect(status).toBe(200);
-    expect(productoFindMock).toHaveBeenCalledWith({
-      estado: EstadoProducto.PUBLICADO,
-      precio: { $gte: 3, $lte: 8.5 },
-    });
     expect(prodQuery.sort).toHaveBeenCalledWith({ precio: 1, nombre: 1 });
+    const productos = cuerpo.productos as Array<{ id: string; precio: number }>;
+    // Producto 401 ($12 regular -> $5.50 promo) entra en <= 8.5 y va antes que 402 ($6)
+    expect(productos.map((p) => p.id)).toEqual([
+      '6b0e7441d09e1708b7e8d401',
+      '6b0e7441d09e1708b7e8d402',
+    ]);
+    expect(productos[0].precio).toBe(5.5);
   });
 
   it('ordena descendente con sort=price_desc y soporta solo minPrice', async () => {
-    const prodQuery = consulta([]);
+    const prodQuery = consulta([
+      {
+        _id: '6b0e7441d09e1708b7e8d411',
+        nombre: 'Producto Bajo',
+        presentacion: 'Caja x 10',
+        precio: 3,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d412',
+        nombre: 'Producto Medio',
+        presentacion: 'Caja x 10',
+        precio: 6,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7441d09e1708b7e8d413',
+        nombre: 'Producto Alto',
+        presentacion: 'Caja x 10',
+        precio: 9,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CATEGORIA,
+        imagenes: [],
+      },
+    ]);
     findOneMock.mockReturnValueOnce(consulta({ _id: ID_CENTRO, nombre: 'Sucursal Centro' }));
     productoFindMock.mockReturnValueOnce(prodQuery);
     existenciaFindMock.mockReturnValueOnce(consulta([]));
 
-    const { status } = await pedir(
+    const { status, cuerpo } = await pedir(
       `/api/catalog/products?branchId=${ID_CENTRO}&minPrice=5&sort=price_desc`,
     );
 
     expect(status).toBe(200);
-    expect(productoFindMock).toHaveBeenCalledWith({
-      estado: EstadoProducto.PUBLICADO,
-      precio: { $gte: 5 },
-    });
     expect(prodQuery.sort).toHaveBeenCalledWith({ precio: -1, nombre: 1 });
+    const productos = cuerpo.productos as Array<{ id: string; precio: number }>;
+    expect(productos.map((p) => p.id)).toEqual([
+      '6b0e7441d09e1708b7e8d413',
+      '6b0e7441d09e1708b7e8d412',
+    ]);
   });
 
   it('rechaza con 400 cuando minPrice > maxPrice', async () => {
@@ -1204,6 +1300,333 @@ describe('HU-11 · GET /api/catalog/offers y precios promocionales en catálogo'
       precioRegular: 6,
       precioPromocional: null,
       porcentajeDescuento: null,
+    });
+  });
+});
+
+describe('HU-12 · GET /api/catalog/products/:id/related (productos relacionados)', () => {
+  const ID_BRANCH = '6b0e7441d09e1708b7e8d151';
+  const ID_CAT_PADRE = '6b0e7442d09e1708b7e8d157';
+  const ID_CAT_ADULTOS = '6b0e7442d09e1708b7e8d158';
+  const ID_CAT_INFANTIL = '6b0e7442d09e1708b7e8d159';
+  const ID_MAIN = '6b0e7445d09e1708b7e8d180';
+
+  it('devuelve hasta 5 relacionados excluyendo el actual, priorizando stock disponible y mismo componente activo', async () => {
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    productoFindOneMock.mockReturnValueOnce(
+      consulta({
+        _id: ID_MAIN,
+        nombre: 'Acetaminofén',
+        componentesActivos: 'Paracetamol 500 mg',
+        categoriaId: ID_CAT_ADULTOS,
+      }),
+    );
+    existenciaFindOneMock.mockReturnValueOnce(
+      consulta({ cantidad: 0, reservada: 0, umbralMinimo: 5 }), // Principal agotado
+    );
+    categoriaFindByIdMock.mockReturnValueOnce(
+      consulta({ _id: ID_CAT_ADULTOS, nombre: 'Adultos', categoriaPadreId: ID_CAT_PADRE }),
+    );
+    // Subcategorías de la categoría padre
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([{ _id: ID_CAT_ADULTOS }, { _id: ID_CAT_INFANTIL }]),
+    );
+
+    const candidatos = [
+      {
+        _id: '6b0e7445d09e1708b7e8d181',
+        nombre: 'Ibuprofeno Agotado',
+        presentacion: '400 mg',
+        componentesActivos: 'Ibuprofeno 400 mg',
+        precio: 4.5,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d182',
+        nombre: 'Acetaminofén Jarabe',
+        presentacion: '120 mg/5 ml',
+        componentesActivos: 'Paracetamol 120 mg / 5 ml',
+        precio: 5.75,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_INFANTIL,
+        imagenes: ['https://res.cloudinary.com/demo/jarabe.png'],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d183',
+        nombre: 'Ibuprofeno 400 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Ibuprofeno 400 mg',
+        precio: 4.0,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d184',
+        nombre: 'Naproxeno 500 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Naproxeno sódico 500 mg',
+        precio: 6.0,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d185',
+        nombre: 'Diclofenaco 50 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Diclofenaco potásico 50 mg',
+        precio: 5.0,
+        condicionVenta: CondicionVenta.VENTA_LIBRE,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+      {
+        _id: '6b0e7445d09e1708b7e8d186',
+        nombre: 'Ketorolaco 10 mg',
+        presentacion: 'Caja x 10',
+        componentesActivos: 'Ketorolaco trometamina 10 mg',
+        precio: 7.0,
+        condicionVenta: CondicionVenta.REQUIERE_RECETA,
+        categoriaId: ID_CAT_ADULTOS,
+        imagenes: [],
+      },
+    ];
+    productoFindMock.mockReturnValueOnce(consulta(candidatos));
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([
+        { productoId: '6b0e7445d09e1708b7e8d181', cantidad: 0, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d182', cantidad: 14, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d183', cantidad: 25, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d184', cantidad: 10, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d185', cantidad: 8, reservada: 0, umbralMinimo: 5 },
+        { productoId: '6b0e7445d09e1708b7e8d186', cantidad: 5, reservada: 0, umbralMinimo: 5 },
+      ]),
+    );
+    categoriaFindMock.mockReturnValueOnce(
+      consulta([
+        { _id: ID_CAT_ADULTOS, nombre: 'Adultos' },
+        { _id: ID_CAT_INFANTIL, nombre: 'Infantil' },
+      ]),
+    );
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d199',
+          productoId: '6b0e7445d09e1708b7e8d183',
+          precioPromocional: 3.2,
+          fechaInicio: new Date('2026-12-01T00:00:00.000Z'),
+          fechaFin: new Date('2026-12-31T23:59:59.000Z'),
+        },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedir(
+      `/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.productoPrincipalAgotado).toBe(true);
+    const relacionados = cuerpo.relacionados as Array<{
+      id: string;
+      criterioRelacion: string;
+      disponible: number;
+      precioPromocional: number | null;
+      porcentajeDescuento: number | null;
+    }>;
+    // Máximo 5 (el 6to candidato, que además estaba agotado, queda fuera)
+    expect(relacionados).toHaveLength(5);
+    expect(relacionados.every((r) => r.id !== ID_MAIN)).toBe(true);
+    // Primero: Acetaminofén Jarabe (tiene stock + mismo componente activo "Paracetamol")
+    expect(relacionados[0]).toMatchObject({
+      id: '6b0e7445d09e1708b7e8d182',
+      criterioRelacion: 'COMPONENTE_ACTIVO',
+      disponible: 14,
+    });
+    // Segundo: Ibuprofeno 400 mg (tiene mayor stock en misma categoría + incluye promo -20%)
+    expect(relacionados[1]).toMatchObject({
+      id: '6b0e7445d09e1708b7e8d183',
+      criterioRelacion: 'CATEGORIA',
+      precioPromocional: 3.2,
+      porcentajeDescuento: 20,
+    });
+    // El producto agotado (d181) no debe colarse antes que los 5 disponibles
+    expect(relacionados.some((r) => r.id === '6b0e7445d09e1708b7e8d181')).toBe(false);
+  });
+
+  it('responde 400 con id o branchId inválidos y 404 si no existe producto o sucursal', async () => {
+    const badId = await pedir(`/api/catalog/products/invalido/related?branchId=${ID_BRANCH}`);
+    const badBranch = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=invalido`);
+    expect(badId.status).toBe(400);
+    expect(badBranch.status).toBe(400);
+
+    findOneMock.mockReturnValueOnce(consulta(null));
+    const noBranch = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`);
+    expect(noBranch.status).toBe(404);
+
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    productoFindOneMock.mockReturnValueOnce(consulta(null));
+    const noProd = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`);
+    expect(noProd.status).toBe(404);
+  });
+});
+
+describe('HU-13 · Favoritos del cliente autenticado (/api/catalog/favorites)', () => {
+  const ID_CLIENT = '6b0e7441d09e1708b7e8d901';
+  const ID_OWNER = '6b0e7441d09e1708b7e8d902';
+  const ID_BRANCH = '6b0e7441d09e1708b7e8d151';
+  const ID_CAT = '6b0e7442d09e1708b7e8d157';
+  const ID_PROD = '6b0e7445d09e1708b7e8d180';
+
+  const pedirAuth = async (
+    ruta: string,
+    method: 'GET' | 'POST' | 'DELETE' = 'GET',
+    token?: string,
+  ) => {
+    const servidor = app.listen(0);
+    try {
+      const { port } = servidor.address() as AddressInfo;
+      const respuesta = await fetch(`http://127.0.0.1:${port}${ruta}`, {
+        method,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const cuerpo = (await respuesta.json()) as Record<string, unknown>;
+      return { status: respuesta.status, cuerpo };
+    } finally {
+      await new Promise<void>((resolve) => servidor.close(() => resolve()));
+    }
+  };
+
+  const mockUserToken = (userId: string, rol: Rol) => {
+    const token = signAuthToken({ sub: userId, rol, tokenVersion: 0 }, false);
+    usuarioFindByIdMock.mockResolvedValueOnce({
+      _id: userId,
+      nombre: 'Usuario Prueba',
+      correo: 'cliente@farmacia.local',
+      rol,
+      estado: EstadoCuenta.ACTIVA,
+      tokenVersion: 0,
+      sucursalId: null,
+    });
+    return token;
+  };
+
+  it('rechaza peticiones sin token (401) y a roles distintos de CLIENTE (403)', async () => {
+    const sinToken = await pedirAuth('/api/catalog/favorites', 'GET');
+    expect(sinToken.status).toBe(401);
+
+    const ownerToken = mockUserToken(ID_OWNER, Rol.PROPIETARIO);
+    const conOtroRol = await pedirAuth('/api/catalog/favorites', 'GET', ownerToken);
+    expect(conOtroRol.status).toBe(403);
+  });
+
+  it('agrega un producto publicado a favoritos (201) y rechaza ID inválido (400) o inexistente (404)', async () => {
+    const tokenBad = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    const invalido = await pedirAuth('/api/catalog/favorites/no-valido', 'POST', tokenBad);
+    expect(invalido.status).toBe(400);
+
+    const token404 = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    productoFindOneMock.mockReturnValueOnce(consulta(null));
+    const noExiste = await pedirAuth(`/api/catalog/favorites/${ID_PROD}`, 'POST', token404);
+    expect(noExiste.status).toBe(404);
+
+    const tokenOk = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    productoFindOneMock.mockReturnValueOnce(consulta({ _id: ID_PROD }));
+    favoritoFindOneAndUpdateMock.mockResolvedValueOnce({
+      clienteId: ID_CLIENT,
+      productoId: ID_PROD,
+      fechaAgregado: new Date(),
+    });
+    const creado = await pedirAuth(`/api/catalog/favorites/${ID_PROD}`, 'POST', tokenOk);
+    expect(creado.status).toBe(201);
+    expect(creado.cuerpo).toMatchObject({ productoId: ID_PROD, esFavorito: true });
+    expect(favoritoFindOneAndUpdateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('lista los favoritos del cliente con stock en la sucursal y promoción vigente', async () => {
+    const token = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    favoritoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          productoId: ID_PROD,
+          fechaAgregado: new Date('2026-12-03T12:00:00.000Z'),
+        },
+      ]),
+    );
+    productoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: ID_PROD,
+          nombre: 'Acetaminofén',
+          presentacion: '500 mg x 20 tabletas',
+          precio: 5.0,
+          condicionVenta: CondicionVenta.VENTA_LIBRE,
+          categoriaId: ID_CAT,
+          imagenes: ['https://res.cloudinary.com/demo/aceta.png'],
+        },
+      ]),
+    );
+    categoriaFindMock.mockReturnValueOnce(consulta([{ _id: ID_CAT, nombre: 'Analgésicos' }]));
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([{ productoId: ID_PROD, cantidad: 15, reservada: 2, umbralMinimo: 5 }]),
+    );
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d199',
+          productoId: ID_PROD,
+          precioPromocional: 4.0,
+          fechaInicio: new Date('2026-12-01T00:00:00.000Z'),
+          fechaFin: new Date('2026-12-31T23:59:59.000Z'),
+        },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedirAuth(
+      `/api/catalog/favorites?branchId=${ID_BRANCH}`,
+      'GET',
+      token,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.sucursal).toEqual({ id: ID_BRANCH, nombre: 'Sucursal Centro' });
+    const favoritos = cuerpo.favoritos as Array<{
+      id: string;
+      precioRegular: number;
+      precioPromocional: number | null;
+      porcentajeDescuento: number | null;
+      disponible: number;
+      estadoStock: string;
+    }>;
+    expect(favoritos).toHaveLength(1);
+    expect(favoritos[0]).toMatchObject({
+      id: ID_PROD,
+      precioRegular: 5,
+      precioPromocional: 4,
+      porcentajeDescuento: 20,
+      disponible: 13,
+      estadoStock: 'Disponible',
+    });
+  });
+
+  it('elimina un producto de los favoritos del cliente (DELETE 200)', async () => {
+    const token = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    favoritoDeleteOneMock.mockResolvedValueOnce({ deletedCount: 1 });
+
+    const { status, cuerpo } = await pedirAuth(
+      `/api/catalog/favorites/${ID_PROD}`,
+      'DELETE',
+      token,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo).toMatchObject({ productoId: ID_PROD, esFavorito: false });
+    expect(favoritoDeleteOneMock).toHaveBeenCalledWith({
+      clienteId: ID_CLIENT,
+      productoId: ID_PROD,
     });
   });
 });

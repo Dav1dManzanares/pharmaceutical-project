@@ -1,29 +1,43 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   FileWarning,
+  Heart,
   LocateFixed,
   Lock,
+  Mail,
   MapPin,
+  MessageCircle,
   Minus,
   PackageCheck,
   Plus,
   Search,
+  Share2,
   ShieldCheck,
   ShoppingCart,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { addCartItemRequest } from '../../api/cart.api';
-import { getNearestBranchesRequest, type NearestBranchDTO } from '../../api/catalog.api';
+import {
+  getNearestBranchesRequest,
+  getRelatedProductsRequest,
+  type NearestBranchDTO,
+  type RelatedProductItem,
+} from '../../api/catalog.api';
 import { getApiErrorMessage, http } from '../../api/http';
+import { ProductCard } from '../../components/ProductCard';
 import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
-import { CondicionVenta, Rol, type ProductDetailDTO } from '../../types';
+import { useFavorites } from '../../context/FavoritesContext';
+import { CondicionVenta, Rol, type ProductCardDTO, type ProductDetailDTO } from '../../types';
 
 interface ProductDetailApiResponse extends ProductDetailDTO {
   precioVigente?: number;
@@ -40,7 +54,8 @@ export const ProductDetailPage = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const { isFavorite, isToggling, toggleFavorite } = useFavorites();
   const {
     selectedBranch,
     setSelectedBranch,
@@ -55,7 +70,11 @@ export const ProductDetailPage = () => {
   const [adding, setAdding] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [stockWarning, setStockWarning] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    ok: boolean;
+    text: string;
+    linkTo?: { to: string; label: string };
+  } | null>(null);
 
   const [otherBranches, setOtherBranches] = useState<NearestBranchDTO[]>([]);
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
@@ -65,6 +84,28 @@ export const ProductDetailPage = () => {
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState<boolean>(false);
   const [geoWarning, setGeoWarning] = useState<string | null>(null);
+
+  const [relatedProducts, setRelatedProducts] = useState<RelatedProductItem[]>([]);
+  const [loadingRelated, setLoadingRelated] = useState<boolean>(false);
+  const [relatedError, setRelatedError] = useState<string | null>(null);
+  const [addingRelatedId, setAddingRelatedId] = useState<string | null>(null);
+  const [relatedFeedback, setRelatedFeedback] = useState<{
+    ok: boolean;
+    text: string;
+    showCartLink?: boolean;
+  } | null>(null);
+  const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCopiedLink(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, [id]);
 
   const loadNearestBranchesForProduct = useCallback(async () => {
     if (!id) return;
@@ -178,6 +219,95 @@ export const ProductDetailPage = () => {
     };
   }, [id, selectedBranch]);
 
+  useEffect(() => {
+    let active = true;
+
+    const loadRelated = async () => {
+      if (!id || !selectedBranch) {
+        setRelatedProducts([]);
+        return;
+      }
+      setLoadingRelated(true);
+      setRelatedError(null);
+      setRelatedFeedback(null);
+      try {
+        const res = await getRelatedProductsRequest(id, selectedBranch.id);
+        if (!active) return;
+        setRelatedProducts(res.relacionados);
+      } catch (err) {
+        if (!active) return;
+        setRelatedError(
+          getApiErrorMessage(err, 'No se pudieron cargar los productos relacionados.'),
+        );
+      } finally {
+        if (active) setLoadingRelated(false);
+      }
+    };
+
+    void loadRelated();
+    return () => {
+      active = false;
+    };
+  }, [id, selectedBranch]);
+
+  const handleAddRelatedToCart = async (item: ProductCardDTO) => {
+    setRelatedFeedback(null);
+
+    if (item.condicionVenta === CondicionVenta.REQUIERE_RECETA) {
+      setRelatedFeedback({
+        ok: false,
+        text: 'Disponible solo en farmacia presentando receta médica.',
+      });
+      return;
+    }
+
+    if (authLoading) return;
+
+    if (!user) {
+      navigate('/login', { state: { from: location.pathname } });
+      return;
+    }
+
+    if (user.rol !== Rol.CLIENTE) {
+      setRelatedFeedback({
+        ok: false,
+        text: 'Solo las cuentas de cliente pueden agregar productos al carrito.',
+      });
+      return;
+    }
+
+    if (!selectedBranch) {
+      setRelatedFeedback({
+        ok: false,
+        text: 'Selecciona una sucursal antes de agregar productos al carrito.',
+      });
+      return;
+    }
+
+    setAddingRelatedId(item.id);
+    try {
+      await addCartItemRequest({
+        branchId: selectedBranch.id,
+        productoId: item.id,
+        cantidad: 1,
+      });
+      setRelatedFeedback({
+        ok: true,
+        text: `Se agregó "${item.nombre}" a tu carrito en ${selectedBranch.nombre}.`,
+        showCartLink: true,
+      });
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'No se pudo agregar el producto alternativo al carrito.');
+      setRelatedFeedback({
+        ok: false,
+        text: msg,
+        showCartLink: msg.toLowerCase().includes('carrito') || msg.toLowerCase().includes('sucursal'),
+      });
+    } finally {
+      setAddingRelatedId(null);
+    }
+  };
+
   const handleDecrease = () => {
     setStockWarning(null);
     setCantidad((prev) => Math.max(1, prev - 1));
@@ -215,7 +345,7 @@ export const ProductDetailPage = () => {
   };
 
   const handleAddToCart = async () => {
-    if (!producto || !selectedBranch) return;
+    if (!producto || !selectedBranch || authLoading) return;
 
     if (!user) {
       navigate('/login', { state: { from: location.pathname } });
@@ -256,11 +386,17 @@ export const ProductDetailPage = () => {
       setFeedback({
         ok: true,
         text: `Se agregó "${producto.nombre}" (${cantidad} ${cantidad === 1 ? 'unidad' : 'unidades'}) a tu carrito.`,
+        linkTo: { to: '/carrito', label: 'Ir a revisar mi carrito →' },
       });
     } catch (err) {
+      const msg = getApiErrorMessage(err, 'No se pudo agregar el medicamento al carrito.');
       setFeedback({
         ok: false,
-        text: getApiErrorMessage(err, 'No se pudo agregar el medicamento al carrito.'),
+        text: msg,
+        linkTo:
+          msg.toLowerCase().includes('carrito') || msg.toLowerCase().includes('sucursal')
+            ? { to: '/carrito', label: 'Ir a revisar mi carrito →' }
+            : undefined,
       });
     } finally {
       setAdding(false);
@@ -319,6 +455,56 @@ export const ProductDetailPage = () => {
     !agotado && producto.estadoStock.toUpperCase().replace(/\s+/g, '_') === 'POCAS_UNIDADES';
   const precioFinal =
     producto.precioVigente ?? producto.precioPromocional ?? producto.precioRegular;
+
+  const shareUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/producto/${producto.id}` : '';
+  const shareText = `Mira ${producto.nombre} (${producto.presentacion}) a ${formatCurrency(precioFinal)} en Farmacia La Bendición: ${shareUrl}`;
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+  const facebookShareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
+  const emailShareUrl = `mailto:?subject=${encodeURIComponent(`${producto.nombre} — Farmacia La Bendición`)}&body=${encodeURIComponent(shareText)}`;
+
+  const handleCopyProductLink = async () => {
+    const copyWithFallback = (): boolean => {
+      const tempInput = document.createElement('textarea');
+      tempInput.value = shareUrl;
+      tempInput.style.position = 'fixed';
+      tempInput.style.opacity = '0';
+      document.body.appendChild(tempInput);
+      tempInput.focus();
+      tempInput.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(tempInput);
+      return ok;
+    };
+
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+        } catch {
+          if (!copyWithFallback()) {
+            throw new Error('copy-failed');
+          }
+        }
+      } else if (!copyWithFallback()) {
+        throw new Error('copy-failed');
+      }
+
+      setFeedback(null);
+      setCopiedLink(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+      }, 2800);
+    } catch {
+      setFeedback({
+        ok: false,
+        text: 'No se pudo copiar el enlace automáticamente. Puedes copiarlo desde la barra de direcciones.',
+      });
+    }
+  };
 
   return (
     <section style={{ maxWidth: 1080, margin: '0 auto', padding: '24px 16px' }}>
@@ -420,7 +606,62 @@ export const ProductDetailPage = () => {
         </div>
 
         <div className="auth-card">
-          <h1 style={{ fontSize: 24, marginBottom: 4 }}>{producto.nombre}</h1>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: 12,
+              marginBottom: 4,
+            }}
+          >
+            <h1 style={{ fontSize: 24, margin: 0 }}>{producto.nombre}</h1>
+            {(!user || user.rol === Rol.CLIENTE) && (
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                style={{
+                  flexShrink: 0,
+                  color: isFavorite(producto.id) ? '#dc2626' : 'var(--head)',
+                  borderColor: isFavorite(producto.id) ? 'rgba(220, 38, 38, 0.35)' : undefined,
+                  background: isFavorite(producto.id) ? '#fff5f5' : undefined,
+                }}
+                disabled={isToggling(producto.id)}
+                onClick={async () => {
+                  if (authLoading) return;
+                  if (!user) {
+                    navigate('/login', { state: { from: location.pathname } });
+                    return;
+                  }
+                  const res = await toggleFavorite(producto.id);
+                  if (res.ok) {
+                    setFeedback({
+                      ok: true,
+                      text: res.esFavorito
+                        ? 'Producto guardado en "Mis Favoritos".'
+                        : 'Producto eliminado de "Mis Favoritos".',
+                      linkTo: res.esFavorito
+                        ? { to: '/favoritos', label: 'Ver Mis Favoritos →' }
+                        : undefined,
+                    });
+                  } else if (res.error) {
+                    setFeedback({ ok: false, text: res.error });
+                  }
+                }}
+                aria-pressed={isFavorite(producto.id)}
+                title={
+                  !user
+                    ? 'Inicia sesión para guardar favoritos'
+                    : isFavorite(producto.id)
+                      ? 'Quitar de favoritos'
+                      : 'Guardar en favoritos'
+                }
+              >
+                <Heart size={15} fill={isFavorite(producto.id) ? 'currentColor' : 'none'} />
+                <span>{isFavorite(producto.id) ? 'En favoritos' : 'Favorito'}</span>
+              </button>
+            )}
+          </div>
           <p className="auth-subtitle" style={{ marginBottom: 16 }}>
             {producto.presentacion}
           </p>
@@ -483,6 +724,27 @@ export const ProductDetailPage = () => {
             </div>
           )}
 
+          {agotado && relatedProducts.some((item) => item.disponible > 0) && (
+            <div className="alert alert-warning" role="status" style={{ marginBottom: 16 }}>
+              <Sparkles size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+              <div style={{ flex: 1 }}>
+                <strong>Producto agotado en {selectedBranch.nombre}.</strong> Encontramos{' '}
+                {relatedProducts.filter((item) => item.disponible > 0).length}{' '}
+                {relatedProducts.filter((item) => item.disponible > 0).length === 1
+                  ? 'alternativa similar disponible'
+                  : 'alternativas similares disponibles'}{' '}
+                en esta misma sucursal.{' '}
+                <a
+                  href="#productos-relacionados"
+                  className="link-accent"
+                  style={{ fontWeight: 700 }}
+                >
+                  Ver sugerencias ↓
+                </a>
+              </div>
+            </div>
+          )}
+
           {stockWarning && (
             <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
               <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -503,10 +765,10 @@ export const ProductDetailPage = () => {
               )}
               <div>
                 <div>{feedback.text}</div>
-                {feedback.ok && (
+                {feedback.linkTo && (
                   <div style={{ marginTop: 8 }}>
-                    <Link to="/carrito" className="link-accent">
-                      Ir a revisar mi carrito →
+                    <Link to={feedback.linkTo.to} className="link-accent">
+                      {feedback.linkTo.label}
                     </Link>
                   </div>
                 )}
@@ -577,6 +839,68 @@ export const ProductDetailPage = () => {
               </button>
             </div>
           )}
+
+          {/* HU-14: Compartir producto en WhatsApp, Facebook, Email o copiar enlace */}
+          <div
+            style={{
+              borderTop: '1px solid rgba(0, 0, 0, 0.08)',
+              paddingTop: 14,
+              marginBottom: 18,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 700,
+                color: 'var(--head)',
+                marginBottom: 10,
+              }}
+            >
+              <Share2 size={14} />
+              <span>Compartir producto</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <a
+                href={whatsappShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft btn-sm"
+                aria-label="Compartir en WhatsApp"
+              >
+                <MessageCircle size={14} />
+                <span>WhatsApp</span>
+              </a>
+              <a
+                href={facebookShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-soft btn-sm"
+                aria-label="Compartir en Facebook"
+              >
+                <Share2 size={14} />
+                <span>Facebook</span>
+              </a>
+              <a
+                href={emailShareUrl}
+                className="btn btn-soft btn-sm"
+                aria-label="Compartir por Email"
+              >
+                <Mail size={14} />
+                <span>Email</span>
+              </a>
+              <button
+                type="button"
+                className={`btn btn-sm ${copiedLink ? 'btn-lime' : 'btn-soft'}`}
+                onClick={() => void handleCopyProductLink()}
+              >
+                {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedLink ? 'Enlace copiado' : 'Copiar enlace'}</span>
+              </button>
+            </div>
+          </div>
 
           <div
             style={{
@@ -809,6 +1133,139 @@ export const ProductDetailPage = () => {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* HU-12: Productos Relacionados y sugerencias automáticas cuando está Agotado */}
+      {(() => {
+        const availableRelated = relatedProducts.filter((item) => item.disponible > 0);
+        const highlightSuggestions = agotado && availableRelated.length > 0;
+
+        return (
+          <div
+            id="productos-relacionados"
+            className="card"
+            style={{
+              marginTop: 22,
+              borderColor: highlightSuggestions ? 'var(--forest)' : undefined,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-start',
+                gap: 12,
+                flexWrap: 'wrap',
+                marginBottom: 16,
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className={highlightSuggestions ? 'badge badge-yellow' : 'badge badge-lime'}>
+                    <Sparkles size={12} />
+                    {highlightSuggestions
+                      ? 'Sugerencias automáticas disponibles'
+                      : 'Opciones similares'}
+                  </span>
+                  {relatedProducts.length > 0 && (
+                    <span className="badge badge-neutral">
+                      {relatedProducts.length}{' '}
+                      {relatedProducts.length === 1 ? 'producto' : 'productos'}
+                    </span>
+                  )}
+                </div>
+                <h2 style={{ fontSize: 20, margin: '8px 0 4px', color: 'var(--head)' }}>
+                  Productos Relacionados
+                </h2>
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+                  {highlightSuggestions
+                    ? `Como "${producto.nombre}" está agotado en ${selectedBranch.nombre}, te sugerimos estas alternativas con existencias del mismo componente activo o categoría.`
+                    : `Medicamentos alternativos con el mismo componente activo o categoría en ${selectedBranch.nombre}.`}
+                </p>
+              </div>
+            </div>
+
+            {relatedFeedback && (
+              <div
+                className={`alert ${relatedFeedback.ok ? 'alert-success' : 'alert-error'}`}
+                role="status"
+                style={{
+                  marginBottom: 16,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {relatedFeedback.ok ? (
+                    <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
+                  ) : (
+                    <AlertCircle size={18} style={{ flexShrink: 0 }} />
+                  )}
+                  <span>{relatedFeedback.text}</span>
+                </div>
+                {relatedFeedback.showCartLink && (
+                  <Link to="/carrito" className="btn btn-sm">
+                    <ShoppingCart size={13} />
+                    <span>Ver carrito</span>
+                  </Link>
+                )}
+              </div>
+            )}
+
+            {loadingRelated ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>
+                Buscando productos similares en {selectedBranch.nombre}...
+              </p>
+            ) : relatedError ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>{relatedError}</p>
+            ) : relatedProducts.length === 0 ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>
+                No se encontraron otros productos similares en esta categoría o componente activo.
+              </p>
+            ) : (
+              <div className="grid-4">
+                {relatedProducts.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                  >
+                    <ProductCard
+                      product={item}
+                      onAddToCart={(card) => void handleAddRelatedToCart(card)}
+                      adding={addingRelatedId === item.id}
+                    />
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '0 6px',
+                        fontSize: 11,
+                        color: 'var(--muted)',
+                      }}
+                    >
+                      <span
+                        className={
+                          item.criterioRelacion === 'COMPONENTE_ACTIVO'
+                            ? 'badge badge-lime'
+                            : 'badge badge-neutral'
+                        }
+                        style={{ fontSize: 10, padding: '2px 8px' }}
+                      >
+                        {item.criterioRelacion === 'COMPONENTE_ACTIVO'
+                          ? 'Mismo componente activo'
+                          : 'Misma categoría'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

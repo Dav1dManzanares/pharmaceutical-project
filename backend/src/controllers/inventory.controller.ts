@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
+import { AppError } from '../middlewares/error.middleware.js';
 import * as inventoryService from '../services/inventory.service.js';
 import { CondicionVenta, EstadoAlerta, EstadoProducto, TipoMovimiento } from '../types/enums.js';
 
@@ -42,8 +43,66 @@ const productPayloadSchema = z.object({
     .optional(),
   categoriaId: z.string().trim().min(1, 'Selecciona una categoría.'),
   imagenes: z.array(imageUrlSchema).max(6, 'Puedes agregar hasta 6 imágenes.').optional(),
+  imagenFrenteActual: z.union([z.literal(''), imageUrlSchema]).optional(),
+  imagenReversoActual: z.union([z.literal(''), imageUrlSchema]).optional(),
   existencias: z.array(branchStockSchema).optional(),
 });
+
+const parseJsonField = (raw: unknown, fieldName: string): unknown => {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    throw new AppError(`Formato inválido en el campo ${fieldName}.`, 400);
+  }
+};
+
+const extractProductRequest = (req: Request) => {
+  const rawBody = (req.body ?? {}) as Record<string, unknown>;
+  const normalizedBody = {
+    ...rawBody,
+    existencias: parseJsonField(rawBody.existencias, 'existencias'),
+    imagenes: parseJsonField(rawBody.imagenes, 'imagenes'),
+  };
+
+  const parsed = productPayloadSchema.parse(normalizedBody);
+  const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const frenteFile = filesMap?.imagenFrente?.[0];
+  const reversoFile = filesMap?.imagenReverso?.[0];
+
+  const hasImageSlots =
+    parsed.imagenFrenteActual !== undefined ||
+    parsed.imagenReversoActual !== undefined ||
+    Boolean(frenteFile) ||
+    Boolean(reversoFile);
+
+  const imageUpload = hasImageSlots
+    ? {
+        frenteActual: parsed.imagenFrenteActual || undefined,
+        reversoActual: parsed.imagenReversoActual || undefined,
+        frenteBuffer: frenteFile?.buffer,
+        reversoBuffer: reversoFile?.buffer,
+      }
+    : undefined;
+
+  return {
+    nombre: parsed.nombre,
+    descripcion: parsed.descripcion,
+    presentacion: parsed.presentacion,
+    componentesActivos: parsed.componentesActivos,
+    modoUso: parsed.modoUso,
+    contraindicaciones: parsed.contraindicaciones,
+    precio: parsed.precio,
+    condicionVenta: parsed.condicionVenta,
+    estado: parsed.estado,
+    categoriaId: parsed.categoriaId,
+    imagenes: parsed.imagenes,
+    existencias: parsed.existencias,
+    imageUpload,
+  };
+};
 
 const productStatusSchema = z.object({
   estado: z.nativeEnum(EstadoProducto, {
@@ -96,7 +155,7 @@ export const createProduct = async (
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const data = productPayloadSchema.parse(req.body);
+    const data = extractProductRequest(req);
     const result = await inventoryService.createInventoryProduct(data, req.user!.id);
     res.status(201).json(result);
   } catch (error) {
@@ -111,7 +170,7 @@ export const updateProduct = async (
 ): Promise<void> => {
   try {
     const id = String(req.params.id || '');
-    const data = productPayloadSchema.parse(req.body);
+    const data = extractProductRequest(req);
     const result = await inventoryService.updateInventoryProduct(id, data);
     res.status(200).json(result);
   } catch (error) {

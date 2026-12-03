@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { uploadImageBuffer } from '../config/cloudinary.js';
 import { AppError } from '../middlewares/error.middleware.js';
 import { AlertaStock } from '../models/AlertaStock.model.js';
 import { Categoria } from '../models/Categoria.model.js';
@@ -20,6 +21,13 @@ export interface ProductBranchStockInput {
   umbralMinimo: number;
 }
 
+export interface ProductImageUploadInput {
+  frenteActual?: string;
+  reversoActual?: string;
+  frenteBuffer?: Buffer;
+  reversoBuffer?: Buffer;
+}
+
 export interface CreateProductInput {
   nombre: string;
   descripcion: string;
@@ -32,6 +40,7 @@ export interface CreateProductInput {
   estado?: EstadoProducto;
   categoriaId: string;
   imagenes?: string[];
+  imageUpload?: ProductImageUploadInput;
   existencias?: ProductBranchStockInput[];
 }
 
@@ -47,6 +56,7 @@ export interface UpdateProductInput {
   estado?: EstadoProducto;
   categoriaId: string;
   imagenes?: string[];
+  imageUpload?: ProductImageUploadInput;
   existencias?: ProductBranchStockInput[];
 }
 
@@ -366,6 +376,26 @@ export const listInventoryProducts = async (): Promise<{
   return { products, categories, branches };
 };
 
+const resolveProductImages = async (
+  imageUpload?: ProductImageUploadInput,
+  fallbackImages?: string[],
+): Promise<string[] | undefined> => {
+  if (!imageUpload) {
+    return fallbackImages;
+  }
+
+  const [frenteUrl, reversoUrl] = await Promise.all([
+    imageUpload.frenteBuffer
+      ? uploadImageBuffer(imageUpload.frenteBuffer, 'farmacia/productos').then((r) => r.url)
+      : Promise.resolve(imageUpload.frenteActual ?? ''),
+    imageUpload.reversoBuffer
+      ? uploadImageBuffer(imageUpload.reversoBuffer, 'farmacia/productos').then((r) => r.url)
+      : Promise.resolve(imageUpload.reversoActual ?? ''),
+  ]);
+
+  return [frenteUrl, reversoUrl].filter((url): url is string => Boolean(url));
+};
+
 export const createInventoryProduct = async (
   input: CreateProductInput,
   ownerId: string,
@@ -375,6 +405,8 @@ export const createInventoryProduct = async (
 
   const existenciasInput = input.existencias ?? [];
   await validateAndDedupeBranchStocks(existenciasInput);
+
+  const resolvedImages = (await resolveProductImages(input.imageUpload, input.imagenes)) ?? [];
 
   const producto = await Producto.create({
     nombre: input.nombre.trim(),
@@ -387,7 +419,7 @@ export const createInventoryProduct = async (
     condicionVenta: input.condicionVenta,
     estado: input.estado ?? EstadoProducto.BORRADOR,
     categoriaId: input.categoriaId,
-    imagenes: input.imagenes ?? [],
+    imagenes: resolvedImages,
     creadoPor: ownerId,
   });
 
@@ -449,6 +481,8 @@ export const updateInventoryProduct = async (
     }
   }
 
+  const resolvedImages = await resolveProductImages(input.imageUpload, input.imagenes);
+
   producto.nombre = input.nombre.trim();
   producto.descripcion = input.descripcion.trim();
   producto.presentacion = input.presentacion.trim();
@@ -461,8 +495,8 @@ export const updateInventoryProduct = async (
     producto.estado = input.estado;
   }
   producto.categoriaId = new mongoose.Types.ObjectId(input.categoriaId);
-  if (input.imagenes !== undefined) {
-    producto.imagenes = input.imagenes;
+  if (resolvedImages !== undefined) {
+    producto.imagenes = resolvedImages;
   }
 
   await producto.save();

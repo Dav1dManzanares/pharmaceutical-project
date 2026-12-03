@@ -690,3 +690,103 @@ export const getRelatedProductsRequest = async (
     relacionados,
   };
 };
+
+export interface FavoriteProductItem extends ProductCardDTO {
+  fechaAgregado: string;
+}
+
+interface FavoriteProductApiItem {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen?: string | null;
+  imagenes?: string[];
+  disponible: number;
+  estadoStock: string;
+  fechaAgregado: string;
+}
+
+interface FavoritesApiResponse {
+  sucursal: { id: string; nombre: string } | null;
+  favoritos: FavoriteProductApiItem[];
+}
+
+export interface FavoritesResponse {
+  sucursal: { id: string; nombre: string } | null;
+  favoritos: FavoriteProductItem[];
+}
+
+export interface FavoriteMutationResponse {
+  message: string;
+  productoId: string;
+  esFavorito: boolean;
+}
+
+/**
+ * HU-13: Lista los medicamentos favoritos del cliente autenticado.
+ * GET /api/catalog/favorites?branchId=
+ */
+export const getFavoritesRequest = async (branchId?: string): Promise<FavoritesResponse> => {
+  const params = branchId ? { branchId } : undefined;
+  const { data } = await http.get<FavoritesApiResponse>('/catalog/favorites', { params });
+
+  const favoritos: FavoriteProductItem[] = (data.favoritos ?? []).map((item) => {
+    const disponible = Math.max(0, item.disponible);
+    const estadoStock = normalizeStockStatus(item.estadoStock, disponible);
+    const imagenes =
+      item.imagenes && item.imagenes.length > 0
+        ? item.imagenes
+        : item.imagen
+          ? [item.imagen]
+          : [];
+
+    return {
+      id: item.id,
+      nombre: item.nombre,
+      presentacion: item.presentacion,
+      categoriaId: item.categoriaId,
+      categoriaNombre: item.categoriaNombre || 'Medicamento',
+      precioRegular: item.precioRegular,
+      precioPromocional: item.precioPromocional ?? null,
+      porcentajeDescuento: item.porcentajeDescuento ?? null,
+      condicionVenta: item.condicionVenta,
+      disponible,
+      estadoStock,
+      imagenes,
+      fechaAgregado: item.fechaAgregado,
+    };
+  });
+
+  return {
+    sucursal: data.sucursal,
+    favoritos,
+  };
+};
+
+/**
+ * HU-13: Marca un producto como favorito del cliente autenticado.
+ * POST /api/catalog/favorites/:productId
+ */
+export const addFavoriteRequest = async (
+  productId: string,
+): Promise<FavoriteMutationResponse> => {
+  const { data } = await http.post<FavoriteMutationResponse>(`/catalog/favorites/${productId}`);
+  return data;
+};
+
+/**
+ * HU-13: Quita un producto de los favoritos del cliente autenticado.
+ * DELETE /api/catalog/favorites/:productId
+ */
+export const removeFavoriteRequest = async (
+  productId: string,
+): Promise<FavoriteMutationResponse> => {
+  const { data } = await http.delete<FavoriteMutationResponse>(`/catalog/favorites/${productId}`);
+  return data;
+};

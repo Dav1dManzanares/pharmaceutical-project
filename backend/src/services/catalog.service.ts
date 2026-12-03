@@ -3,6 +3,7 @@ import { AppError } from '../middlewares/error.middleware.js';
 import { Categoria } from '../models/Categoria.model.js';
 import { EventoConsulta } from '../models/EventoConsulta.model.js';
 import { Existencia } from '../models/Existencia.model.js';
+import { Favorito } from '../models/Favorito.model.js';
 import { Producto } from '../models/Producto.model.js';
 import { Promocion } from '../models/Promocion.model.js';
 import { Sucursal } from '../models/Sucursal.model.js';
@@ -1172,5 +1173,186 @@ export const listRelatedProductsByBranch = async (
     sucursal: { id: String(sucursal._id), nombre: sucursal.nombre },
     productoPrincipalAgotado: stockPrincipal.estadoStock === 'Agotado',
     relacionados: puntuados.slice(0, MAX_PRODUCTOS_RELACIONADOS).map((item) => item.dto),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HU-13: Favoritos del cliente autenticado (persistentes en MongoDB)
+// ---------------------------------------------------------------------------
+
+export interface FavoritoProductoDTO {
+  id: string;
+  nombre: string;
+  presentacion: string;
+  categoriaId: string;
+  categoriaNombre: string;
+  precioRegular: number;
+  precioPromocional: number | null;
+  porcentajeDescuento: number | null;
+  condicionVenta: CondicionVenta;
+  imagen: string | null;
+  imagenes: string[];
+  disponible: number;
+  estadoStock: EstadoStock;
+  fechaAgregado: string;
+}
+
+export interface FavoritosClienteDTO {
+  sucursal: { id: string; nombre: string } | null;
+  favoritos: FavoritoProductoDTO[];
+}
+
+export const listClientFavorites = async (
+  clienteId: string,
+  branchId?: string,
+): Promise<FavoritosClienteDTO> => {
+  let sucursal: { _id: unknown; nombre: string } | null = null;
+
+  if (branchId) {
+    sucursal = await Sucursal.findOne({ _id: branchId, activa: true }).select('nombre').lean();
+    if (!sucursal) {
+      throw new AppError('Sucursal no encontrada.', 404);
+    }
+  } else {
+    sucursal = await Sucursal.findOne({ activa: true }).select('nombre').lean();
+  }
+
+  const registros = await Favorito.find({ clienteId })
+    .sort({ fechaAgregado: -1 })
+    .select('productoId fechaAgregado')
+    .lean();
+
+  if (registros.length === 0) {
+    return {
+      sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+      favoritos: [],
+    };
+  }
+
+  const productIds = registros.map((r) => r.productoId);
+  const productos = await Producto.find({
+    _id: { $in: productIds },
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select('nombre presentacion precio condicionVenta categoriaId imagenes')
+    .lean();
+
+  if (productos.length === 0) {
+    return {
+      sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+      favoritos: [],
+    };
+  }
+
+  const productoPorId = new Map(productos.map((p) => [String(p._id), p]));
+  const categoriaIds = Array.from(new Set(productos.map((p) => String(p.categoriaId))));
+  const ahora = new Date();
+
+  const [categorias, existencias, promocionesPorProducto] = await Promise.all([
+    Categoria.find({ _id: { $in: categoriaIds } })
+      .select('nombre')
+      .lean(),
+    sucursal
+      ? Existencia.find({
+          sucursalId: sucursal._id,
+          productoId: { $in: productos.map((p) => p._id) },
+        })
+          .select('productoId cantidad reservada umbralMinimo')
+          .lean()
+      : Promise.resolve([]),
+    obtenerMejoresPromocionesPorProducto(
+      productos.map((p) => p._id),
+      ahora,
+    ),
+  ]);
+
+  const categoriaNombrePorId = new Map(categorias.map((c) => [String(c._id), c.nombre]));
+  const existenciaPorProducto = new Map(existencias.map((e) => [String(e.productoId), e]));
+
+  const favoritos: FavoritoProductoDTO[] = [];
+  for (const reg of registros) {
+    const p = productoPorId.get(String(reg.productoId));
+    if (!p) continue;
+
+    const existencia = existenciaPorProducto.get(String(p._id));
+    const { disponible, estadoStock } = existencia
+      ? calcularEstadoStock(existencia.cantidad, existencia.reservada ?? 0, existencia.umbralMinimo)
+      : { disponible: 0, estadoStock: 'Agotado' as const };
+
+    const promo = promocionesPorProducto.get(String(p._id));
+    const tienePromoValida = Boolean(promo && promo.precioPromocional < p.precio);
+    const precioPromocional = tienePromoValida ? promo!.precioPromocional : null;
+    const porcentajeDescuento =
+      precioPromocional !== null ? calcularPorcentajeAhorro(p.precio, precioPromocional) : null;
+
+    const imagenes = p.imagenes ?? [];
+    favoritos.push({
+      id: String(p._id),
+      nombre: p.nombre,
+      presentacion: p.presentacion,
+      categoriaId: String(p.categoriaId),
+      categoriaNombre: categoriaNombrePorId.get(String(p.categoriaId)) ?? 'Medicamento',
+      precioRegular: p.precio,
+      precioPromocional,
+      porcentajeDescuento,
+      condicionVenta: p.condicionVenta,
+      imagen: imagenes[0] ?? null,
+      imagenes,
+      disponible,
+      estadoStock,
+      fechaAgregado: new Date(reg.fechaAgregado).toISOString(),
+    });
+  }
+
+  return {
+    sucursal: sucursal ? { id: String(sucursal._id), nombre: sucursal.nombre } : null,
+    favoritos,
+  };
+};
+
+export const addClientFavorite = async (
+  clienteId: string,
+  productId: string,
+): Promise<{ message: string; productoId: string; esFavorito: boolean }> => {
+  const producto = await Producto.findOne({
+    _id: productId,
+    estado: EstadoProducto.PUBLICADO,
+  })
+    .select('_id')
+    .lean();
+
+  if (!producto) {
+    throw new AppError('Producto no encontrado.', 404);
+  }
+
+  await Favorito.findOneAndUpdate(
+    { clienteId, productoId: producto._id },
+    {
+      $setOnInsert: {
+        clienteId,
+        productoId: producto._id,
+        fechaAgregado: new Date(),
+      },
+    },
+    { upsert: true, new: true },
+  );
+
+  return {
+    message: 'Producto agregado a tus favoritos.',
+    productoId: String(producto._id),
+    esFavorito: true,
+  };
+};
+
+export const removeClientFavorite = async (
+  clienteId: string,
+  productId: string,
+): Promise<{ message: string; productoId: string; esFavorito: boolean }> => {
+  await Favorito.deleteOne({ clienteId, productoId: productId });
+
+  return {
+    message: 'Producto eliminado de tus favoritos.',
+    productoId: productId,
+    esFavorito: false,
   };
 };

@@ -31,7 +31,7 @@ import {
 
 export const HomePage = () => {
   const navigate = useNavigate();
-  const { user, isAuthenticated } = useAuth();
+  const { user } = useAuth();
   const { selectedBranch, loading: loadingBranches } = useBranch();
 
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
@@ -107,7 +107,7 @@ export const HomePage = () => {
       return;
     }
 
-    if (!isAuthenticated || !user) {
+    if (!user) {
       navigate('/login');
       return;
     }

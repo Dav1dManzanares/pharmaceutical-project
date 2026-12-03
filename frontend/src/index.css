@@ -606,6 +606,45 @@ textarea {
   display: block;
 }
 
+.product-card-media-wrap {
+  position: relative;
+}
+
+.product-card-fav-btn {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.14s ease, color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.product-card-fav-btn:hover:not(:disabled) {
+  transform: scale(1.06);
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.product-card-fav-btn.is-favorite {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+  background: #fff5f5;
+}
+
+.product-card-fav-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .product-card-tag {
   position: absolute;
   top: 0;

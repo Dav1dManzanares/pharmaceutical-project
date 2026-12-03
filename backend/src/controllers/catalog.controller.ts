@@ -296,3 +296,58 @@ export const getOffers = async (
     next(error);
   }
 };
+
+const favoriteParamsSchema = z.object({
+  productId: z
+    .string({
+      required_error: 'El identificador de producto es obligatorio.',
+      invalid_type_error: 'Identificador de producto inválido.',
+    })
+    .trim()
+    .regex(/^[a-f\d]{24}$/i, 'Identificador de producto inválido.'),
+});
+
+// HU-13: GET /api/catalog/favorites?branchId= — lista de favoritos del cliente autenticado
+export const getFavorites = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { branchId } = offersQuerySchema.parse(req.query);
+    const resultado = await catalogService.listClientFavorites(req.user!.id, branchId);
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// HU-13: POST /api/catalog/favorites/:productId — marcar medicamento como favorito
+export const addFavorite = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { productId } = favoriteParamsSchema.parse(req.params);
+    const resultado = await catalogService.addClientFavorite(req.user!.id, productId);
+    res.status(201).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// HU-13: DELETE /api/catalog/favorites/:productId — quitar medicamento de favoritos
+export const removeFavorite = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { productId } = favoriteParamsSchema.parse(req.params);
+    const resultado = await catalogService.removeClientFavorite(req.user!.id, productId);
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};

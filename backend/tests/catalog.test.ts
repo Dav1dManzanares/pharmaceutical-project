@@ -15,6 +15,10 @@ const {
   categoriaFindByIdMock,
   promocionFindMock,
   eventoConsultaCreateMock,
+  favoritoFindMock,
+  favoritoFindOneAndUpdateMock,
+  favoritoDeleteOneMock,
+  usuarioFindByIdMock,
 } = vi.hoisted(() => ({
   findMock: vi.fn(),
   findOneMock: vi.fn(),
@@ -27,6 +31,10 @@ const {
   categoriaFindByIdMock: vi.fn(),
   promocionFindMock: vi.fn(),
   eventoConsultaCreateMock: vi.fn(),
+  favoritoFindMock: vi.fn(),
+  favoritoFindOneAndUpdateMock: vi.fn(),
+  favoritoDeleteOneMock: vi.fn(),
+  usuarioFindByIdMock: vi.fn(),
 }));
 
 vi.mock('../src/models/Sucursal.model.js', () => ({
@@ -57,6 +65,18 @@ vi.mock('../src/models/EventoConsulta.model.js', () => ({
   EventoConsulta: { create: eventoConsultaCreateMock },
 }));
 
+vi.mock('../src/models/Favorito.model.js', () => ({
+  Favorito: {
+    find: favoritoFindMock,
+    findOneAndUpdate: favoritoFindOneAndUpdateMock,
+    deleteOne: favoritoDeleteOneMock,
+  },
+}));
+
+vi.mock('../src/models/Usuario.model.js', () => ({
+  Usuario: { findById: usuarioFindByIdMock },
+}));
+
 import app from '../src/app.js';
 import { AppError } from '../src/middlewares/error.middleware.js';
 import {
@@ -69,7 +89,8 @@ import {
   parseHorario,
   suggestProducts,
 } from '../src/services/catalog.service.js';
-import { CondicionVenta, EstadoProducto } from '../src/types/enums.js';
+import { CondicionVenta, EstadoCuenta, EstadoProducto, Rol } from '../src/types/enums.js';
+import { signAuthToken } from '../src/utils/jwt.js';
 
 const HORARIO_CENTRO =
   'Lunes a Sábado 7:00 a. m. - 9:00 p. m. | Domingos y festivos 8:00 a. m. - 6:00 p. m.';
@@ -111,6 +132,10 @@ beforeEach(() => {
   categoriaFindByIdMock.mockReset();
   promocionFindMock.mockReset();
   eventoConsultaCreateMock.mockReset();
+  favoritoFindMock.mockReset();
+  favoritoFindOneAndUpdateMock.mockReset();
+  favoritoDeleteOneMock.mockReset();
+  usuarioFindByIdMock.mockReset();
 });
 
 /** Simula una consulta encadenable de Mongoose (.select().sort().limit().lean()) que resuelve con el resultado dado. */
@@ -1374,5 +1399,163 @@ describe('HU-12 · GET /api/catalog/products/:id/related (productos relacionados
     productoFindOneMock.mockReturnValueOnce(consulta(null));
     const noProd = await pedir(`/api/catalog/products/${ID_MAIN}/related?branchId=${ID_BRANCH}`);
     expect(noProd.status).toBe(404);
+  });
+});
+
+describe('HU-13 · Favoritos del cliente autenticado (/api/catalog/favorites)', () => {
+  const ID_CLIENT = '6b0e7441d09e1708b7e8d901';
+  const ID_OWNER = '6b0e7441d09e1708b7e8d902';
+  const ID_BRANCH = '6b0e7441d09e1708b7e8d151';
+  const ID_CAT = '6b0e7442d09e1708b7e8d157';
+  const ID_PROD = '6b0e7445d09e1708b7e8d180';
+
+  const pedirAuth = async (
+    ruta: string,
+    method: 'GET' | 'POST' | 'DELETE' = 'GET',
+    token?: string,
+  ) => {
+    const servidor = app.listen(0);
+    try {
+      const { port } = servidor.address() as AddressInfo;
+      const respuesta = await fetch(`http://127.0.0.1:${port}${ruta}`, {
+        method,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const cuerpo = (await respuesta.json()) as Record<string, unknown>;
+      return { status: respuesta.status, cuerpo };
+    } finally {
+      await new Promise<void>((resolve) => servidor.close(() => resolve()));
+    }
+  };
+
+  const mockUserToken = (userId: string, rol: Rol) => {
+    const token = signAuthToken({ sub: userId, rol, tokenVersion: 0 }, false);
+    usuarioFindByIdMock.mockResolvedValueOnce({
+      _id: userId,
+      nombre: 'Usuario Prueba',
+      correo: 'cliente@farmacia.local',
+      rol,
+      estado: EstadoCuenta.ACTIVA,
+      tokenVersion: 0,
+      sucursalId: null,
+    });
+    return token;
+  };
+
+  it('rechaza peticiones sin token (401) y a roles distintos de CLIENTE (403)', async () => {
+    const sinToken = await pedirAuth('/api/catalog/favorites', 'GET');
+    expect(sinToken.status).toBe(401);
+
+    const ownerToken = mockUserToken(ID_OWNER, Rol.PROPIETARIO);
+    const conOtroRol = await pedirAuth('/api/catalog/favorites', 'GET', ownerToken);
+    expect(conOtroRol.status).toBe(403);
+  });
+
+  it('agrega un producto publicado a favoritos (201) y rechaza ID inválido (400) o inexistente (404)', async () => {
+    const tokenBad = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    const invalido = await pedirAuth('/api/catalog/favorites/no-valido', 'POST', tokenBad);
+    expect(invalido.status).toBe(400);
+
+    const token404 = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    productoFindOneMock.mockReturnValueOnce(consulta(null));
+    const noExiste = await pedirAuth(`/api/catalog/favorites/${ID_PROD}`, 'POST', token404);
+    expect(noExiste.status).toBe(404);
+
+    const tokenOk = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    productoFindOneMock.mockReturnValueOnce(consulta({ _id: ID_PROD }));
+    favoritoFindOneAndUpdateMock.mockResolvedValueOnce({
+      clienteId: ID_CLIENT,
+      productoId: ID_PROD,
+      fechaAgregado: new Date(),
+    });
+    const creado = await pedirAuth(`/api/catalog/favorites/${ID_PROD}`, 'POST', tokenOk);
+    expect(creado.status).toBe(201);
+    expect(creado.cuerpo).toMatchObject({ productoId: ID_PROD, esFavorito: true });
+    expect(favoritoFindOneAndUpdateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('lista los favoritos del cliente con stock en la sucursal y promoción vigente', async () => {
+    const token = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    findOneMock.mockReturnValueOnce(consulta({ _id: ID_BRANCH, nombre: 'Sucursal Centro' }));
+    favoritoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          productoId: ID_PROD,
+          fechaAgregado: new Date('2026-12-03T12:00:00.000Z'),
+        },
+      ]),
+    );
+    productoFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: ID_PROD,
+          nombre: 'Acetaminofén',
+          presentacion: '500 mg x 20 tabletas',
+          precio: 5.0,
+          condicionVenta: CondicionVenta.VENTA_LIBRE,
+          categoriaId: ID_CAT,
+          imagenes: ['https://res.cloudinary.com/demo/aceta.png'],
+        },
+      ]),
+    );
+    categoriaFindMock.mockReturnValueOnce(consulta([{ _id: ID_CAT, nombre: 'Analgésicos' }]));
+    existenciaFindMock.mockReturnValueOnce(
+      consulta([{ productoId: ID_PROD, cantidad: 15, reservada: 2, umbralMinimo: 5 }]),
+    );
+    promocionFindMock.mockReturnValueOnce(
+      consulta([
+        {
+          _id: '6b0e7449d09e1708b7e8d199',
+          productoId: ID_PROD,
+          precioPromocional: 4.0,
+          fechaInicio: new Date('2026-12-01T00:00:00.000Z'),
+          fechaFin: new Date('2026-12-31T23:59:59.000Z'),
+        },
+      ]),
+    );
+
+    const { status, cuerpo } = await pedirAuth(
+      `/api/catalog/favorites?branchId=${ID_BRANCH}`,
+      'GET',
+      token,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo.sucursal).toEqual({ id: ID_BRANCH, nombre: 'Sucursal Centro' });
+    const favoritos = cuerpo.favoritos as Array<{
+      id: string;
+      precioRegular: number;
+      precioPromocional: number | null;
+      porcentajeDescuento: number | null;
+      disponible: number;
+      estadoStock: string;
+    }>;
+    expect(favoritos).toHaveLength(1);
+    expect(favoritos[0]).toMatchObject({
+      id: ID_PROD,
+      precioRegular: 5,
+      precioPromocional: 4,
+      porcentajeDescuento: 20,
+      disponible: 13,
+      estadoStock: 'Disponible',
+    });
+  });
+
+  it('elimina un producto de los favoritos del cliente (DELETE 200)', async () => {
+    const token = mockUserToken(ID_CLIENT, Rol.CLIENTE);
+    favoritoDeleteOneMock.mockResolvedValueOnce({ deletedCount: 1 });
+
+    const { status, cuerpo } = await pedirAuth(
+      `/api/catalog/favorites/${ID_PROD}`,
+      'DELETE',
+      token,
+    );
+
+    expect(status).toBe(200);
+    expect(cuerpo).toMatchObject({ productoId: ID_PROD, esFavorito: false });
+    expect(favoritoDeleteOneMock).toHaveBeenCalledWith({
+      clienteId: ID_CLIENT,
+      productoId: ID_PROD,
+    });
   });
 });

@@ -31,7 +31,7 @@ const formatShortDate = (isoDate: string): string => {
 
 export const OffersPage = () => {
   const navigate = useNavigate();
-  const { user, isAuthenticated } = useAuth();
+  const { user } = useAuth();
   const { selectedBranch, loading: loadingBranches } = useBranch();
 
   const [offers, setOffers] = useState<CatalogOfferItem[]>([]);
@@ -86,7 +86,7 @@ export const OffersPage = () => {
       return;
     }
 
-    if (!isAuthenticated || !user) {
+    if (!user) {
       navigate('/login');
       return;
     }

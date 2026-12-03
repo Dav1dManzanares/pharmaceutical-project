@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   FileWarning,
+  Heart,
   LocateFixed,
   Lock,
   MapPin,
@@ -30,6 +31,7 @@ import { getApiErrorMessage, http } from '../../api/http';
 import { ProductCard } from '../../components/ProductCard';
 import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
+import { useFavorites } from '../../context/FavoritesContext';
 import { CondicionVenta, Rol, type ProductCardDTO, type ProductDetailDTO } from '../../types';
 
 interface ProductDetailApiResponse extends ProductDetailDTO {
@@ -48,6 +50,7 @@ export const ProductDetailPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const { isFavorite, isToggling, toggleFavorite } = useFavorites();
   const {
     selectedBranch,
     setSelectedBranch,
@@ -519,7 +522,58 @@ export const ProductDetailPage = () => {
         </div>
 
         <div className="auth-card">
-          <h1 style={{ fontSize: 24, marginBottom: 4 }}>{producto.nombre}</h1>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: 12,
+              marginBottom: 4,
+            }}
+          >
+            <h1 style={{ fontSize: 24, margin: 0 }}>{producto.nombre}</h1>
+            {(!user || user.rol === Rol.CLIENTE) && (
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                style={{
+                  flexShrink: 0,
+                  color: isFavorite(producto.id) ? '#dc2626' : 'var(--head)',
+                  borderColor: isFavorite(producto.id) ? 'rgba(220, 38, 38, 0.35)' : undefined,
+                  background: isFavorite(producto.id) ? '#fff5f5' : undefined,
+                }}
+                disabled={isToggling(producto.id)}
+                onClick={async () => {
+                  if (!user) {
+                    navigate('/login', { state: { from: location.pathname } });
+                    return;
+                  }
+                  const res = await toggleFavorite(producto.id);
+                  if (res.ok) {
+                    setFeedback({
+                      ok: true,
+                      text: res.esFavorito
+                        ? 'Producto guardado en "Mis Favoritos".'
+                        : 'Producto eliminado de "Mis Favoritos".',
+                    });
+                  } else if (res.error) {
+                    setFeedback({ ok: false, text: res.error });
+                  }
+                }}
+                aria-pressed={isFavorite(producto.id)}
+                title={
+                  !user
+                    ? 'Inicia sesión para guardar favoritos'
+                    : isFavorite(producto.id)
+                      ? 'Quitar de favoritos'
+                      : 'Guardar en favoritos'
+                }
+              >
+                <Heart size={15} fill={isFavorite(producto.id) ? 'currentColor' : 'none'} />
+                <span>{isFavorite(producto.id) ? 'En favoritos' : 'Favorito'}</span>
+              </button>
+            )}
+          </div>
           <p className="auth-subtitle" style={{ marginBottom: 16 }}>
             {producto.presentacion}
           </p>

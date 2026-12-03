@@ -283,16 +283,6 @@ export const CatalogPage = () => {
     return findApproximateProductNames(activeSearch, knownProductNames);
   }, [activeSearch, knownProductNames, rawProducts.length]);
 
-  const handleSelectBranchById = (branchId: string) => {
-    if (!branchId) {
-      setSelectedBranch(null);
-      return;
-    }
-    const found = branches.find((b) => b.id === branchId) ?? null;
-    setSelectedBranch(found);
-    setCartFeedback(null);
-  };
-
   const applySearchQuery = (query: string) => {
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('search', query);
@@ -468,76 +458,9 @@ export const CatalogPage = () => {
         )}
       </div>
 
-      {/* Barra de selector de sucursal, filtros de disponibilidad, precio y ordenamiento */}
+      {/* Barra de filtros de precio, ordenamiento, disponibilidad y filtros activos */}
       <div className="catalog-toolbar catalog-toolbar-stacked">
-        <div className="catalog-toolbar-row">
-          <div className="catalog-branch-control">
-            <label htmlFor="catalog-branch-select" className="catalog-control-label">
-              <MapPin size={14} />
-              <span>Sucursal</span>
-            </label>
-            <select
-              id="catalog-branch-select"
-              className="input-control"
-              value={selectedBranch?.id ?? ''}
-              onChange={(e) => handleSelectBranchById(e.target.value)}
-              disabled={branchesLoading}
-            >
-              <option value="">
-                {branchesLoading ? 'Cargando sucursales...' : 'Selecciona una sucursal'}
-              </option>
-              {branches.map((branch) => (
-                <option key={branch.id} value={branch.id}>
-                  {branch.nombre} — {branch.municipio}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className="catalog-filter-pill checkbox-label">
-            <input
-              type="checkbox"
-              checked={onlyAvailable}
-              onChange={(e) => setOnlyAvailable(e.target.checked)}
-            />
-            <span>Solo disponibles</span>
-          </label>
-
-          {selectedCategoryLabel && (
-            <div className="catalog-search-pill">
-              <Tag size={12} />
-              <span>
-                Categoría: <strong>{selectedCategoryLabel}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => handleSelectCategory(null)}
-                aria-label="Quitar filtro de categoría"
-                title="Quitar filtro de categoría"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-
-          {activeSearch && (
-            <div className="catalog-search-pill">
-              <span>
-                Búsqueda: <strong>{activeSearch}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={handleClearSearch}
-                aria-label="Limpiar búsqueda"
-                title="Limpiar búsqueda"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="catalog-toolbar-row catalog-price-bar">
+        <div className="catalog-toolbar-row catalog-filters-main">
           <div className="catalog-price-range">
             <span className="catalog-control-label">
               <DollarSign size={14} />
@@ -604,17 +527,65 @@ export const CatalogPage = () => {
             </button>
           </div>
 
-          {hasPriceInputsOrSort && (
-            <button
-              type="button"
-              className="btn btn-ghost catalog-clear-price-btn"
-              onClick={handleClearPriceFilters}
-            >
-              <X size={13} />
-              <span>Limpiar precios</span>
-            </button>
-          )}
+          <div className="catalog-filters-end">
+            <label className="catalog-filter-pill checkbox-label">
+              <input
+                type="checkbox"
+                checked={onlyAvailable}
+                onChange={(e) => setOnlyAvailable(e.target.checked)}
+              />
+              <span>Solo disponibles</span>
+            </label>
+
+            {hasPriceInputsOrSort && (
+              <button
+                type="button"
+                className="btn btn-ghost catalog-clear-price-btn"
+                onClick={handleClearPriceFilters}
+              >
+                <X size={13} />
+                <span>Limpiar precios</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {(selectedCategoryLabel || activeSearch) && (
+          <div className="catalog-toolbar-row catalog-active-chips">
+            {selectedCategoryLabel && (
+              <div className="catalog-search-pill">
+                <Tag size={12} />
+                <span>
+                  Categoría: <strong>{selectedCategoryLabel}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategory(null)}
+                  aria-label="Quitar filtro de categoría"
+                  title="Quitar filtro de categoría"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            {activeSearch && (
+              <div className="catalog-search-pill">
+                <span>
+                  Búsqueda: <strong>{activeSearch}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  aria-label="Limpiar búsqueda"
+                  title="Limpiar búsqueda"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {priceValidationError && (

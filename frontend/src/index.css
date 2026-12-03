@@ -1588,6 +1588,22 @@ textarea {
   gap: 12px;
 }
 
+.catalog-filters-main {
+  justify-content: space-between;
+}
+
+.catalog-filters-end {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.catalog-active-chips {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
 .catalog-price-bar {
   padding-top: 12px;
   border-top: 1px solid var(--line);
@@ -1640,8 +1656,13 @@ textarea {
 }
 
 @media (max-width: 720px) {
+  .catalog-filters-main,
   .catalog-price-bar {
     align-items: stretch;
+  }
+
+  .catalog-filters-end {
+    width: 100%;
   }
 
   .catalog-price-range {

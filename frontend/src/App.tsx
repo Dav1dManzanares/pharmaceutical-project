@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
 import { BranchProvider } from './context/BranchContext';
+import { FavoritesProvider } from './context/FavoritesContext';
 import { PanelLayout } from './layouts/PanelLayout';
 import { StoreLayout } from './layouts/StoreLayout';
 import { BranchesAdminPage } from './pages/admin/BranchesAdminPage';
@@ -33,7 +34,8 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <BranchProvider>
-          <Routes>
+          <FavoritesProvider>
+            <Routes>
             {/* Tienda pública y vistas del cliente */}
             <Route element={<StoreLayout />}>
               <Route path="/" element={<HomePage />} />
@@ -84,7 +86,8 @@ export default function App() {
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+            </Routes>
+          </FavoritesProvider>
         </BranchProvider>
       </AuthProvider>
     </BrowserRouter>

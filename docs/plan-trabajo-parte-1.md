@@ -244,9 +244,9 @@
 
 ### HU-07 (#17) — Como cliente, quiero buscar productos por categoría para encontrar fácilmente lo relacionado a mi necesidad.
 
-**Responsables:** Orlin (Backend) · Elvin (Frontend)
+**Responsables:** Jefferson (Backend) · Elvin (Frontend)
 
-#### Orlin — Backend
+#### Jefferson — Backend
 
 **Qué hará:**
 - Crear `GET /api/catalog/categories` devolviendo categorías con sus subcategorías.
@@ -278,9 +278,9 @@
 
 ### HU-10 (#6) — Como cliente, quiero que el sistema tenga filtros para productos para filtrar por precios y ver de una forma rápida los precios.
 
-**Responsables:** Orlin (Backend) · Elvin (Frontend)
+**Responsables:** Jefferson (Backend) · Elvin (Frontend)
 
-#### Orlin — Backend
+#### Jefferson — Backend
 
 **Qué hará:**
 - Agregar parámetros `minPrice`, `maxPrice` y `sort` (`price_asc` / `price_desc`) a `GET /api/catalog/products`.
@@ -311,13 +311,13 @@
 ## Rama: `feature/detalle-carrito`
 
 **PR a `develop` con:** `Closes #9, Closes #15, Closes #18`
-*Nota para Orlin: hacer primero `HU-16` en `cart.*`; luego, cuando `feature/catalogo` ya esté en `develop`, hacer `git merge origin/develop` y completar `HU-08` y `HU-09` en `catalog.*`.*
+*Nota para Jefferson: hacer primero `HU-16` en `cart.*`; luego, cuando `feature/catalogo` ya esté en `develop`, hacer `git merge origin/develop` y completar `HU-08` y `HU-09` en `catalog.*`.*
 
 ### HU-16 (#9) — Como cliente registrado, quiero agregar medicamentos de venta libre a un carrito de compras para revisar el resumen y el monto total antes de confirmar mi pedido.
 
-**Responsables:** Orlin (Backend) · Carlos (Frontend)
+**Responsables:** Jefferson (Backend) · Carlos (Frontend)
 
-#### Orlin — Backend
+#### Jefferson — Backend
 
 **Qué hará:**
 - Crear `GET /api/cart` para consultar el carrito del usuario.
@@ -360,9 +360,9 @@
 
 ### HU-08 (#15) — Como cliente, quiero ver información detallada de un producto para conocer sus características.
 
-**Responsables:** Orlin (Backend) · Carlos (Frontend)
+**Responsables:** Jefferson (Backend) · Carlos (Frontend)
 
-#### Orlin — Backend
+#### Jefferson — Backend
 
 **Qué hará:**
 - Crear `GET /api/catalog/products/:id?branchId=` con ficha técnica completa, galería, precio final y stock.
@@ -393,9 +393,9 @@
 
 ### HU-09 (#18) — Como cliente, quiero consultar si un medicamento requiere receta para saber si debo comprarlo presencialmente en la farmacia.
 
-**Responsables:** Orlin (Backend) · Carlos (Frontend)
+**Responsables:** Jefferson (Backend) · Carlos (Frontend)
 
-#### Orlin — Backend
+#### Jefferson — Backend
 
 **Qué hará:**
 - Incluir `condicionVenta` en los endpoints de catálogo y detalle.

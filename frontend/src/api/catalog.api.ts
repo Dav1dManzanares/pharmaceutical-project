@@ -355,3 +355,70 @@ export const findApproximateProductNames = (
     .slice(0, maxResults)
     .map(([name]) => name);
 };
+
+export interface PriceRangeValidationResult {
+  valid: boolean;
+  minPrice?: number;
+  maxPrice?: number;
+  error: string | null;
+}
+
+const parseOptionalPrice = (
+  raw: string,
+  label: string,
+): { ok: true; value: number | undefined } | { ok: false; error: string } => {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, error: `${label} debe ser un número válido.` };
+  }
+  if (parsed < 0) {
+    return { ok: false, error: `${label} no puede ser negativo.` };
+  }
+  return { ok: true, value: Math.round(parsed * 100) / 100 };
+};
+
+/**
+ * Valida el rango de precios (mínimo y máximo) verificando que mínimo <= máximo.
+ */
+export const validatePriceRange = (
+  minRaw: string,
+  maxRaw: string,
+): PriceRangeValidationResult => {
+  const minParsed = parseOptionalPrice(minRaw, 'El precio mínimo');
+  if (!minParsed.ok) {
+    return { valid: false, error: minParsed.error };
+  }
+
+  const maxParsed = parseOptionalPrice(maxRaw, 'El precio máximo');
+  if (!maxParsed.ok) {
+    return { valid: false, error: maxParsed.error };
+  }
+
+  if (
+    minParsed.value !== undefined &&
+    maxParsed.value !== undefined &&
+    minParsed.value > maxParsed.value
+  ) {
+    return {
+      valid: false,
+      error: 'El precio mínimo no puede ser mayor que el precio máximo.',
+    };
+  }
+
+  return {
+    valid: true,
+    minPrice: minParsed.value,
+    maxPrice: maxParsed.value,
+    error: null,
+  };
+};
+
+/**
+ * Devuelve el precio vigente del producto respetando el precio promocional si existe.
+ */
+export const getEffectiveProductPrice = (
+  product: Pick<ProductCardDTO, 'precioRegular' | 'precioPromocional'>,
+): number => product.precioPromocional ?? product.precioRegular;

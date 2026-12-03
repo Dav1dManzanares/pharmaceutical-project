@@ -1572,3 +1572,97 @@ textarea {
     max-width: 100%;
   }
 }
+
+/* ==========================================================================
+   Filtros por Rango de Precio y Ordenamiento en Catálogo (HU-10)
+   ========================================================================== */
+.catalog-toolbar-stacked {
+  display: grid;
+  gap: 12px;
+}
+
+.catalog-toolbar-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.catalog-price-bar {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+}
+
+.catalog-price-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.catalog-price-input {
+  width: 112px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.catalog-price-sep {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.catalog-sort-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.catalog-sort-btn {
+  padding: 8px 14px;
+  font-size: 12px;
+}
+
+.catalog-sort-btn.btn-soft {
+  background: var(--card);
+  border: 1.5px solid var(--line);
+}
+
+.catalog-sort-btn.btn-soft:hover:not(:disabled) {
+  border-color: var(--forest);
+}
+
+.catalog-clear-price-btn {
+  padding: 7px 13px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .catalog-price-bar {
+    align-items: stretch;
+  }
+
+  .catalog-price-range {
+    width: 100%;
+  }
+
+  .catalog-price-input {
+    flex: 1;
+    min-width: 90px;
+    width: auto;
+  }
+
+  .catalog-sort-group {
+    width: 100%;
+  }
+
+  .catalog-sort-btn {
+    flex: 1;
+  }
+
+  .catalog-clear-price-btn {
+    width: 100%;
+  }
+}

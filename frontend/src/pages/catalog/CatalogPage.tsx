@@ -4,9 +4,13 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDownWideNarrow,
+  ArrowUpDown,
+  ArrowUpNarrowWide,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  DollarSign,
   MapPin,
   PackageOpen,
   RefreshCw,
@@ -23,7 +27,10 @@ import {
   findCategoryInTree,
   getCatalogCategoriesRequest,
   getCatalogProductsRequest,
+  getEffectiveProductPrice,
+  validatePriceRange,
   type CatalogProductItem,
+  type CatalogSortOption,
 } from '../../api/catalog.api';
 import { getApiErrorMessage } from '../../api/http';
 import { ProductCard } from '../../components/ProductCard';
@@ -61,6 +68,13 @@ export const CatalogPage = () => {
   const [knownProductNames, setKnownProductNames] = useState<string[]>([]);
 
   const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false);
+  const [minPriceInput, setMinPriceInput] = useState<string>('');
+  const [maxPriceInput, setMaxPriceInput] = useState<string>('');
+  const [appliedMinPrice, setAppliedMinPrice] = useState<number | undefined>(undefined);
+  const [appliedMaxPrice, setAppliedMaxPrice] = useState<number | undefined>(undefined);
+  const [priceValidationError, setPriceValidationError] = useState<string | null>(null);
+  const [priceSort, setPriceSort] = useState<CatalogSortOption | undefined>(undefined);
+
   const [rawProducts, setRawProducts] = useState<CatalogProductItem[]>([]);
   const [loadingProducts, setLoadingProducts] = useState<boolean>(false);
   const [productsError, setProductsError] = useState<string | null>(null);
@@ -118,6 +132,24 @@ export const CatalogPage = () => {
     return selectedCategoryId ? 'Categoría seleccionada' : null;
   }, [selectedCategoryId, selectedCategoryInfo]);
 
+  useEffect(() => {
+    const validation = validatePriceRange(minPriceInput, maxPriceInput);
+    if (!validation.valid) {
+      setPriceValidationError(validation.error);
+      return;
+    }
+
+    setPriceValidationError(null);
+    const timer = window.setTimeout(() => {
+      setAppliedMinPrice(validation.minPrice);
+      setAppliedMaxPrice(validation.maxPrice);
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [minPriceInput, maxPriceInput]);
+
   const loadProducts = useCallback(async () => {
     if (!selectedBranch) {
       setRawProducts([]);
@@ -136,11 +168,20 @@ export const CatalogPage = () => {
         onlyAvailable,
         search: activeSearch,
         categoryId: selectedCategoryId || undefined,
+        minPrice: appliedMinPrice,
+        maxPrice: appliedMaxPrice,
+        sort: priceSort,
       });
       if (seq !== catalogRequestSeq.current) return;
       setRawProducts(result.productos);
 
-      if (!activeSearch && !selectedCategoryId && !onlyAvailable) {
+      if (
+        !activeSearch &&
+        !selectedCategoryId &&
+        !onlyAvailable &&
+        appliedMinPrice === undefined &&
+        appliedMaxPrice === undefined
+      ) {
         const names = result.productos.map((item) => item.nombre);
         cachedBranchNamesRef.current.set(selectedBranch.id, names);
         setKnownProductNames(names);
@@ -160,18 +201,50 @@ export const CatalogPage = () => {
         setLoadingProducts(false);
       }
     }
-  }, [activeSearch, onlyAvailable, selectedBranch, selectedCategoryId]);
+  }, [
+    activeSearch,
+    appliedMaxPrice,
+    appliedMinPrice,
+    onlyAvailable,
+    priceSort,
+    selectedBranch,
+    selectedCategoryId,
+  ]);
 
-  const products = useMemo<ProductCardDTO[]>(
-    () =>
-      rawProducts.map((item) => ({
-        ...item,
-        categoriaNombre:
-          (item.categoriaId ? categoryNames.get(item.categoriaId) : undefined) ??
-          item.categoriaNombre,
-      })),
-    [categoryNames, rawProducts],
-  );
+  const products = useMemo<ProductCardDTO[]>(() => {
+    const mapped = rawProducts.map((item) => ({
+      ...item,
+      categoriaNombre:
+        (item.categoriaId ? categoryNames.get(item.categoriaId) : undefined) ??
+        item.categoriaNombre,
+    }));
+
+    const hasPromoPrices = mapped.some((item) => item.precioPromocional !== null);
+    if (!hasPromoPrices) return mapped;
+
+    const filtered = mapped.filter((item) => {
+      const effective = getEffectiveProductPrice(item);
+      if (appliedMinPrice !== undefined && effective < appliedMinPrice) return false;
+      if (appliedMaxPrice !== undefined && effective > appliedMaxPrice) return false;
+      return true;
+    });
+
+    if (priceSort === 'price_asc') {
+      return [...filtered].sort(
+        (a, b) =>
+          getEffectiveProductPrice(a) - getEffectiveProductPrice(b) ||
+          a.nombre.localeCompare(b.nombre),
+      );
+    }
+    if (priceSort === 'price_desc') {
+      return [...filtered].sort(
+        (a, b) =>
+          getEffectiveProductPrice(b) - getEffectiveProductPrice(a) ||
+          a.nombre.localeCompare(b.nombre),
+      );
+    }
+    return filtered;
+  }, [appliedMaxPrice, appliedMinPrice, categoryNames, priceSort, rawProducts]);
 
   useEffect(() => {
     void loadProducts();
@@ -243,6 +316,20 @@ export const CatalogPage = () => {
     }
     setSearchParams(nextParams);
   };
+
+  const handleClearPriceFilters = () => {
+    setMinPriceInput('');
+    setMaxPriceInput('');
+    setAppliedMinPrice(undefined);
+    setAppliedMaxPrice(undefined);
+    setPriceValidationError(null);
+    setPriceSort(undefined);
+  };
+
+  const hasPriceInputsOrSort =
+    minPriceInput.trim() !== '' || maxPriceInput.trim() !== '' || priceSort !== undefined;
+  const hasAppliedPriceRange =
+    appliedMinPrice !== undefined || appliedMaxPrice !== undefined;
 
   const handleAddToCart = async (product: ProductCardDTO) => {
     if (!selectedBranch) return;
@@ -381,73 +468,163 @@ export const CatalogPage = () => {
         )}
       </div>
 
-      {/* Barra de selector de sucursal, filtro "Solo disponibles" y filtros activos */}
-      <div className="catalog-toolbar">
-        <div className="catalog-branch-control">
-          <label htmlFor="catalog-branch-select" className="catalog-control-label">
-            <MapPin size={14} />
-            <span>Sucursal</span>
-          </label>
-          <select
-            id="catalog-branch-select"
-            className="input-control"
-            value={selectedBranch?.id ?? ''}
-            onChange={(e) => handleSelectBranchById(e.target.value)}
-            disabled={branchesLoading}
-          >
-            <option value="">
-              {branchesLoading ? 'Cargando sucursales...' : 'Selecciona una sucursal'}
-            </option>
-            {branches.map((branch) => (
-              <option key={branch.id} value={branch.id}>
-                {branch.nombre} — {branch.municipio}
+      {/* Barra de selector de sucursal, filtros de disponibilidad, precio y ordenamiento */}
+      <div className="catalog-toolbar catalog-toolbar-stacked">
+        <div className="catalog-toolbar-row">
+          <div className="catalog-branch-control">
+            <label htmlFor="catalog-branch-select" className="catalog-control-label">
+              <MapPin size={14} />
+              <span>Sucursal</span>
+            </label>
+            <select
+              id="catalog-branch-select"
+              className="input-control"
+              value={selectedBranch?.id ?? ''}
+              onChange={(e) => handleSelectBranchById(e.target.value)}
+              disabled={branchesLoading}
+            >
+              <option value="">
+                {branchesLoading ? 'Cargando sucursales...' : 'Selecciona una sucursal'}
               </option>
-            ))}
-          </select>
+              {branches.map((branch) => (
+                <option key={branch.id} value={branch.id}>
+                  {branch.nombre} — {branch.municipio}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className="catalog-filter-pill checkbox-label">
+            <input
+              type="checkbox"
+              checked={onlyAvailable}
+              onChange={(e) => setOnlyAvailable(e.target.checked)}
+            />
+            <span>Solo disponibles</span>
+          </label>
+
+          {selectedCategoryLabel && (
+            <div className="catalog-search-pill">
+              <Tag size={12} />
+              <span>
+                Categoría: <strong>{selectedCategoryLabel}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectCategory(null)}
+                aria-label="Quitar filtro de categoría"
+                title="Quitar filtro de categoría"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {activeSearch && (
+            <div className="catalog-search-pill">
+              <span>
+                Búsqueda: <strong>{activeSearch}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                aria-label="Limpiar búsqueda"
+                title="Limpiar búsqueda"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
         </div>
 
-        <label className="catalog-filter-pill checkbox-label">
-          <input
-            type="checkbox"
-            checked={onlyAvailable}
-            onChange={(e) => setOnlyAvailable(e.target.checked)}
-          />
-          <span>Solo disponibles</span>
-        </label>
-
-        {selectedCategoryLabel && (
-          <div className="catalog-search-pill">
-            <Tag size={12} />
-            <span>
-              Categoría: <strong>{selectedCategoryLabel}</strong>
+        <div className="catalog-toolbar-row catalog-price-bar">
+          <div className="catalog-price-range">
+            <span className="catalog-control-label">
+              <DollarSign size={14} />
+              <span>Precio</span>
             </span>
+
+            <input
+              id="catalog-min-price"
+              type="number"
+              min="0"
+              step="0.01"
+              inputMode="decimal"
+              className="input-control catalog-price-input"
+              placeholder="Mínimo"
+              aria-label="Precio mínimo"
+              value={minPriceInput}
+              onChange={(e) => setMinPriceInput(e.target.value)}
+            />
+
+            <span className="catalog-price-sep">a</span>
+
+            <input
+              id="catalog-max-price"
+              type="number"
+              min="0"
+              step="0.01"
+              inputMode="decimal"
+              className="input-control catalog-price-input"
+              placeholder="Máximo"
+              aria-label="Precio máximo"
+              value={maxPriceInput}
+              onChange={(e) => setMaxPriceInput(e.target.value)}
+            />
+          </div>
+
+          <div className="catalog-sort-group" role="group" aria-label="Ordenar por precio">
+            <span className="catalog-control-label">
+              <ArrowUpDown size={14} />
+              <span>Orden</span>
+            </span>
+
             <button
               type="button"
-              onClick={() => handleSelectCategory(null)}
-              aria-label="Quitar filtro de categoría"
-              title="Quitar filtro de categoría"
+              className={`btn catalog-sort-btn ${priceSort === 'price_asc' ? 'btn-lime' : 'btn-soft'}`}
+              onClick={() =>
+                setPriceSort((prev) => (prev === 'price_asc' ? undefined : 'price_asc'))
+              }
+              aria-pressed={priceSort === 'price_asc'}
             >
-              <X size={13} />
+              <ArrowUpNarrowWide size={14} />
+              <span>Menor a Mayor</span>
             </button>
-          </div>
-        )}
 
-        {activeSearch && (
-          <div className="catalog-search-pill">
-            <span>
-              Búsqueda: <strong>{activeSearch}</strong>
-            </span>
             <button
               type="button"
-              onClick={handleClearSearch}
-              aria-label="Limpiar búsqueda"
-              title="Limpiar búsqueda"
+              className={`btn catalog-sort-btn ${priceSort === 'price_desc' ? 'btn-lime' : 'btn-soft'}`}
+              onClick={() =>
+                setPriceSort((prev) => (prev === 'price_desc' ? undefined : 'price_desc'))
+              }
+              aria-pressed={priceSort === 'price_desc'}
             >
-              <X size={13} />
+              <ArrowDownWideNarrow size={14} />
+              <span>Mayor a Menor</span>
             </button>
           </div>
-        )}
+
+          {hasPriceInputsOrSort && (
+            <button
+              type="button"
+              className="btn btn-ghost catalog-clear-price-btn"
+              onClick={handleClearPriceFilters}
+            >
+              <X size={13} />
+              <span>Limpiar precios</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {priceValidationError && (
+        <div className="alert alert-warning" role="alert">
+          <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>Rango de precios inválido:</strong> {priceValidationError}
+          </div>
+        </div>
+      )}
 
       {(searchTooShort || searchTooLong) && (
         <div className="alert alert-warning" role="status">
@@ -769,11 +946,13 @@ export const CatalogPage = () => {
                     <p>
                       {activeSearch
                         ? `No encontramos medicamentos que coincidan con "${activeSearch}"${selectedCategoryLabel ? ` en "${selectedCategoryLabel}"` : ''} en ${selectedBranch.nombre}. Revisa la ortografía o amplía los filtros.`
-                        : selectedCategoryLabel
-                          ? `No hay productos disponibles para "${selectedCategoryLabel}" en ${selectedBranch.nombre}${onlyAvailable ? ' con los filtros aplicados' : ''}.`
-                          : onlyAvailable
-                            ? `No hay productos con existencias disponibles en ${selectedBranch.nombre} con los filtros actuales.`
-                            : `No hay productos publicados disponibles para consultar en ${selectedBranch.nombre}.`}
+                        : hasAppliedPriceRange
+                          ? `No hay productos dentro del rango de precio seleccionado en ${selectedBranch.nombre}${selectedCategoryLabel ? ` para "${selectedCategoryLabel}"` : ''}. Prueba ampliar o limpiar el rango de precios.`
+                          : selectedCategoryLabel
+                            ? `No hay productos disponibles para "${selectedCategoryLabel}" en ${selectedBranch.nombre}${onlyAvailable ? ' con los filtros aplicados' : ''}.`
+                            : onlyAvailable
+                              ? `No hay productos con existencias disponibles en ${selectedBranch.nombre} con los filtros actuales.`
+                              : `No hay productos publicados disponibles para consultar en ${selectedBranch.nombre}.`}
                     </p>
                     {approximateMatches.length > 0 && (
                       <div className="catalog-typo-suggestions">
@@ -799,6 +978,15 @@ export const CatalogPage = () => {
                         marginTop: 18,
                       }}
                     >
+                      {hasAppliedPriceRange && (
+                        <button
+                          type="button"
+                          className="btn btn-soft"
+                          onClick={handleClearPriceFilters}
+                        >
+                          Limpiar filtro de precios
+                        </button>
+                      )}
                       {selectedCategoryId && (
                         <button
                           type="button"

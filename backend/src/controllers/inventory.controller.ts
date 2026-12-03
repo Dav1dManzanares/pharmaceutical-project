@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import * as inventoryService from '../services/inventory.service.js';
-import { CondicionVenta, EstadoProducto, TipoMovimiento } from '../types/enums.js';
+import { CondicionVenta, EstadoAlerta, EstadoProducto, TipoMovimiento } from '../types/enums.js';
 
 const imageUrlSchema = z
   .string()
@@ -185,6 +185,93 @@ export const getBranchStockMovements = async (
       productoId,
       parsedLimit,
     );
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const promotionPayloadSchema = z.object({
+  productoId: z.string().trim().min(1, 'Selecciona un producto.'),
+  precioPromocional: z.coerce
+    .number()
+    .min(0.01, 'El precio promocional debe ser mayor a 0.'),
+  fechaInicio: z.string().trim().min(1, 'Ingresa la fecha de inicio.'),
+  fechaFin: z.string().trim().min(1, 'Ingresa la fecha de fin.'),
+});
+
+export const getBranchStockAlerts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const rawEstado = typeof req.query.estado === 'string' ? req.query.estado.trim() : '';
+    let estadoFilter: EstadoAlerta | undefined;
+    if (rawEstado === EstadoAlerta.PENDIENTE || rawEstado === EstadoAlerta.ATENDIDA) {
+      estadoFilter = rawEstado;
+    }
+
+    const result = await inventoryService.listBranchStockAlerts(
+      req.user!.sucursalId,
+      estadoFilter,
+    );
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getPromotions = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const result = await inventoryService.listInventoryPromotions();
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createPromotion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const data = promotionPayloadSchema.parse(req.body);
+    const result = await inventoryService.createInventoryPromotion(data);
+    res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updatePromotion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const id = String(req.params.id || '');
+    const data = promotionPayloadSchema.parse(req.body);
+    const result = await inventoryService.updateInventoryPromotion(id, data);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deactivatePromotion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const id = String(req.params.id || '');
+    const result = await inventoryService.deactivateInventoryPromotion(id);
     res.status(200).json(result);
   } catch (error) {
     next(error);

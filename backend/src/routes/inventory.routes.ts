@@ -53,4 +53,38 @@ router.get(
   inventoryController.getBranchStockMovements,
 );
 
+// HU-19: Alertas de stock bajo por sucursal (solo Empleado)
+router.get(
+  '/alerts',
+  requireAuth,
+  requireRole(Rol.EMPLEADO),
+  inventoryController.getBranchStockAlerts,
+);
+
+// HU-25: Gestión de promociones (solo Propietario)
+router.get(
+  '/promotions',
+  requireAuth,
+  requireRole(Rol.PROPIETARIO),
+  inventoryController.getPromotions,
+);
+router.post(
+  '/promotions',
+  requireAuth,
+  requireRole(Rol.PROPIETARIO),
+  inventoryController.createPromotion,
+);
+router.put(
+  '/promotions/:id',
+  requireAuth,
+  requireRole(Rol.PROPIETARIO),
+  inventoryController.updatePromotion,
+);
+router.patch(
+  '/promotions/:id/deactivate',
+  requireAuth,
+  requireRole(Rol.PROPIETARIO),
+  inventoryController.deactivatePromotion,
+);
+
 export default router;

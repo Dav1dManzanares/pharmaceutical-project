@@ -1,7 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, CheckCircle2, FileWarning, Lock, MapPin, Minus, PackageCheck, Plus, ShieldCheck, ShoppingCart, } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  FileWarning,
+  LocateFixed,
+  Lock,
+  MapPin,
+  Minus,
+  PackageCheck,
+  Plus,
+  Search,
+  ShieldCheck,
+  ShoppingCart,
+  X,
+} from 'lucide-react';
 import { addCartItemRequest } from '../../api/cart.api';
+import { getNearestBranchesRequest, type NearestBranchDTO } from '../../api/catalog.api';
 import { getApiErrorMessage, http } from '../../api/http';
 import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
@@ -23,7 +41,12 @@ export const ProductDetailPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  const { selectedBranch } = useBranch();
+  const {
+    selectedBranch,
+    setSelectedBranch,
+    cartRevalidationNotice,
+    clearCartRevalidationNotice,
+  } = useBranch();
 
   const [producto, setProducto] = useState<ProductDetailApiResponse | null>(null);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
@@ -33,6 +56,83 @@ export const ProductDetailPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [stockWarning, setStockWarning] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [otherBranches, setOtherBranches] = useState<NearestBranchDTO[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
+  const [zoneInput, setZoneInput] = useState<string>('');
+  const [activeZone, setActiveZone] = useState<string>('');
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState<boolean>(false);
+  const [geoWarning, setGeoWarning] = useState<string | null>(null);
+
+  const loadNearestBranchesForProduct = useCallback(async () => {
+    if (!id) return;
+    setLoadingBranches(true);
+    setBranchesError(null);
+    try {
+      const res = await getNearestBranchesRequest({
+        productId: id,
+        lat: coords?.lat,
+        lng: coords?.lng,
+        zone: activeZone || undefined,
+      });
+      setOtherBranches(res.sucursales);
+    } catch (err) {
+      setBranchesError(
+        getApiErrorMessage(err, 'No se pudo consultar la disponibilidad en otras sucursales.'),
+      );
+    } finally {
+      setLoadingBranches(false);
+    }
+  }, [activeZone, coords, id]);
+
+  useEffect(() => {
+    void loadNearestBranchesForProduct();
+  }, [loadNearestBranchesForProduct]);
+
+  const handleUseLocationForProduct = () => {
+    if (!('geolocation' in navigator)) {
+      setGeoWarning('Tu navegador no soporta geolocalización. Usa el campo de zona o municipio.');
+      return;
+    }
+    setLocating(true);
+    setGeoWarning(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setCoords({
+          lat: Math.round(position.coords.latitude * 100000) / 100000,
+          lng: Math.round(position.coords.longitude * 100000) / 100000,
+        });
+        setLocating(false);
+      },
+      () => {
+        setLocating(false);
+        setGeoWarning('No se pudo obtener tu ubicación. Puedes escribir tu zona o municipio.');
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+    );
+  };
+
+  const handleProductZoneSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    setActiveZone(zoneInput.trim());
+  };
+
+  const handleClearProductLocation = () => {
+    setZoneInput('');
+    setActiveZone('');
+    setCoords(null);
+    setGeoWarning(null);
+  };
+
+  const handleSwitchBranch = (branch: NearestBranchDTO) => {
+    setSelectedBranch(branch);
+    setFeedback({
+      ok: true,
+      text: `Sucursal cambiada a ${branch.nombre}. Existencias actualizadas.`,
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -506,6 +606,214 @@ export const ProductDetailPage = () => {
           </div>
         </div>
       </div>
+
+      {/* HU-15: Disponibilidad en otras sucursales con cambio directo de sede */}
+      {(() => {
+        const alternatives = otherBranches.filter((b) => b.id !== selectedBranch.id);
+        const alternativesWithStock = alternatives.filter((b) => (b.disponible ?? 0) > 0);
+
+        return (
+          <div
+            className="card"
+            style={{
+              marginTop: 22,
+              borderColor: agotado && alternativesWithStock.length > 0 ? 'var(--forest)' : undefined,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-start',
+                gap: 12,
+                flexWrap: 'wrap',
+                marginBottom: 14,
+              }}
+            >
+              <div>
+                <span className={`badge ${agotado ? 'badge-yellow' : 'badge-lime'}`}>
+                  {agotado ? 'Alternativas con stock' : 'Disponibilidad por sucursal'}
+                </span>
+                <h2 style={{ margin: '8px 0 4px', fontSize: 20 }}>
+                  Disponibilidad en otras sucursales
+                </h2>
+                <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
+                  {agotado
+                    ? `Este medicamento está agotado en ${selectedBranch.nombre}. Revisa si otra sucursal cercana tiene existencias y cambia de sede con un clic.`
+                    : 'Compara existencias en otras farmacias cercanas y cambia de sucursal si te conviene más.'}
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-soft"
+                  onClick={handleUseLocationForProduct}
+                  disabled={locating}
+                >
+                  <LocateFixed size={14} />
+                  <span>{locating ? 'Ubicando...' : 'Usar mi ubicación'}</span>
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleProductZoneSubmit}
+              style={{
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 14,
+              }}
+            >
+              <input
+                type="text"
+                className="input-control"
+                style={{ flex: '1 1 220px' }}
+                placeholder="Filtrar otras sucursales por zona o municipio..."
+                aria-label="Zona o municipio para disponibilidad"
+                value={zoneInput}
+                onChange={(e) => setZoneInput(e.target.value)}
+                maxLength={100}
+              />
+              <button type="submit" className="btn">
+                <Search size={14} />
+                <span>Buscar zona</span>
+              </button>
+              {(coords || activeZone) && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={handleClearProductLocation}
+                >
+                  <X size={14} />
+                  <span>Limpiar</span>
+                </button>
+              )}
+            </form>
+
+            {geoWarning && (
+              <div className="alert alert-warning" role="status" style={{ marginBottom: 12 }}>
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                <span>{geoWarning}</span>
+              </div>
+            )}
+
+            {cartRevalidationNotice && (
+              <div
+                className={`alert ${
+                  cartRevalidationNotice.adjustedCount > 0 ? 'alert-error' : 'alert-success'
+                }`}
+                role="status"
+                style={{ marginBottom: 12, justifyContent: 'space-between' }}
+              >
+                <span>
+                  {cartRevalidationNotice.adjustedCount > 0
+                    ? `Carrito revalidado en ${cartRevalidationNotice.branchName}: ${cartRevalidationNotice.adjustedCount} producto(s) requieren ajuste.`
+                    : `Carrito revalidado en ${cartRevalidationNotice.branchName}: todos tus productos siguen disponibles.`}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={clearCartRevalidationNotice}
+                >
+                  Ocultar
+                </button>
+              </div>
+            )}
+
+            {loadingBranches ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
+                Consultando existencias en otras sucursales...
+              </p>
+            ) : branchesError ? (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={16} />
+                <span>{branchesError}</span>
+              </div>
+            ) : alternatives.length === 0 ? (
+              <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13 }}>
+                No hay otras sucursales activas registradas en este momento.
+              </p>
+            ) : (
+              <div style={{ display: 'grid', gap: 12 }}>
+                {alternatives.map((branch) => {
+                  const hasStock = (branch.disponible ?? 0) > 0;
+                  return (
+                    <div
+                      key={branch.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 14,
+                        flexWrap: 'wrap',
+                        padding: 14,
+                        borderRadius: 14,
+                        border: '1px solid var(--line)',
+                        background: hasStock ? 'var(--surf)' : 'var(--card)',
+                      }}
+                    >
+                      <div style={{ display: 'grid', gap: 4, flex: '1 1 260px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <strong>{branch.nombre}</strong>
+                          <span className="badge badge-neutral">{branch.municipio}</span>
+                          {branch.distanciaKm !== null && (
+                            <span className="badge badge-yellow">
+                              a {branch.distanciaKm.toFixed(2)} km
+                            </span>
+                          )}
+                          {branch.abierta === true && (
+                            <span className="badge badge-lime">Abierta</span>
+                          )}
+                          {branch.abierta === false && (
+                            <span className="badge badge-danger">Cerrada</span>
+                          )}
+                        </div>
+
+                        <div style={{ fontSize: 13, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <MapPin size={13} style={{ flexShrink: 0 }} />
+                          <span>{branch.direccion}</span>
+                        </div>
+
+                        <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Clock size={12} style={{ flexShrink: 0 }} />
+                          <span>{branch.horario}</span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        {branch.estadoStock === 'DISPONIBLE' && (
+                          <span className="badge badge-lime">
+                            Disponible ({branch.disponible})
+                          </span>
+                        )}
+                        {branch.estadoStock === 'POCAS_UNIDADES' && (
+                          <span className="badge badge-yellow">
+                            Pocas unidades ({branch.disponible})
+                          </span>
+                        )}
+                        {branch.estadoStock === 'AGOTADO' && (
+                          <span className="badge badge-danger">Agotado</span>
+                        )}
+
+                        <button
+                          type="button"
+                          className={`btn ${hasStock ? 'btn-lime' : 'btn-ghost'}`}
+                          onClick={() => handleSwitchBranch(branch)}
+                        >
+                          <span>{hasStock ? 'Cambiar a esta sede' : 'Ver en esta sede'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </section>
   );
 };

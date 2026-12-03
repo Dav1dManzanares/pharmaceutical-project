@@ -17,6 +17,68 @@ export const getBranches = async (
   }
 };
 
+const optionalCoordSchema = (etiqueta: string, min: number, max: number) =>
+  z
+    .string({ invalid_type_error: `${etiqueta} debe ser una coordenada numérica válida.` })
+    .trim()
+    .transform((valor, ctx) => {
+      if (valor === '') return undefined;
+      const numero = Number(valor);
+      if (!Number.isFinite(numero) || numero < min || numero > max) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${etiqueta} debe estar entre ${min} y ${max}.`,
+        });
+        return z.NEVER;
+      }
+      return numero;
+    })
+    .optional();
+
+const nearestBranchesQuerySchema = z
+  .object({
+    lat: optionalCoordSchema('La latitud', -90, 90),
+    lng: optionalCoordSchema('La longitud', -180, 180),
+    zone: z
+      .string({ invalid_type_error: 'La zona o municipio debe ser un texto válido.' })
+      .trim()
+      .max(100, 'La zona o municipio admite como máximo 100 caracteres.')
+      .transform((valor) => (valor === '' ? undefined : valor))
+      .optional(),
+    productId: z
+      .string({ invalid_type_error: 'Identificador de producto inválido.' })
+      .trim()
+      .transform((valor) => (valor === '' ? undefined : valor))
+      .refine((valor) => valor === undefined || /^[a-f\d]{24}$/i.test(valor), {
+        message: 'Identificador de producto inválido.',
+      })
+      .optional(),
+  })
+  .refine((data) => (data.lat === undefined) === (data.lng === undefined), {
+    message: 'Debes enviar tanto latitud como longitud para calcular la cercanía por GPS.',
+    path: ['lat'],
+  });
+
+// HU-15: GET /api/catalog/branches/nearest?lat=&lng=&zone=&productId=
+export const getNearestBranches = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { lat, lng, zone, productId } = nearestBranchesQuerySchema.parse(req.query);
+    const resultado = await catalogService.findNearestBranches({
+      lat,
+      lng,
+      zone,
+      productId,
+    });
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
 // HU-07: GET /api/catalog/categories — árbol público de categorías y subcategorías activas
 export const getCategories = async (
   _req: Request,

@@ -7,6 +7,9 @@ const router = Router();
 // HU-04: ubicación y horarios de sucursales (no requiere iniciar sesión)
 router.get('/branches', catalogController.getBranches);
 
+// HU-15: sucursales ordenadas por cercanía (GPS o zona manual) y disponibilidad de producto
+router.get('/branches/nearest', catalogController.getNearestBranches);
+
 // HU-07: árbol de categorías y subcategorías activas (no requiere iniciar sesión)
 router.get('/categories', catalogController.getCategories);
 

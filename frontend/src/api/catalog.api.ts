@@ -149,6 +149,75 @@ export const getCatalogBranchesRequest = async (): Promise<BranchDTO[]> => {
   }));
 };
 
+export interface NearestBranchDTO extends BranchDTO {
+  distanciaKm: number | null;
+  coincideZona: boolean;
+  disponible: number | null;
+  estadoStock: ProductCardDTO['estadoStock'] | null;
+}
+
+export interface NearestBranchesParams {
+  lat?: number;
+  lng?: number;
+  zone?: string;
+  productId?: string;
+}
+
+export interface NearestBranchesResponse {
+  criterio: 'ubicacion' | 'zona' | 'alfabetico';
+  zonaBuscada: string | null;
+  productoId: string | null;
+  sucursales: NearestBranchDTO[];
+}
+
+interface NearestBranchApiDTO extends PublicBranchApiDTO {
+  distanciaKm: number | null;
+  coincideZona: boolean;
+  disponible: number | null;
+  estadoStock: string | null;
+}
+
+/**
+ * GET /api/catalog/branches/nearest?lat=&lng=&zone=&productId=
+ */
+export const getNearestBranchesRequest = async (
+  params: NearestBranchesParams = {},
+): Promise<NearestBranchesResponse> => {
+  const queryParams: Record<string, string | number> = {};
+  if (params.lat !== undefined && params.lng !== undefined) {
+    queryParams.lat = params.lat;
+    queryParams.lng = params.lng;
+  }
+  if (params.zone && params.zone.trim()) {
+    queryParams.zone = params.zone.trim();
+  }
+  if (params.productId && params.productId.trim()) {
+    queryParams.productId = params.productId.trim();
+  }
+
+  const { data } = await http.get<{
+    criterio: 'ubicacion' | 'zona' | 'alfabetico';
+    zonaBuscada: string | null;
+    productoId: string | null;
+    sucursales: NearestBranchApiDTO[];
+  }>('/catalog/branches/nearest', { params: queryParams });
+
+  return {
+    criterio: data.criterio,
+    zonaBuscada: data.zonaBuscada,
+    productoId: data.productoId,
+    sucursales: data.sucursales.map((branch) => ({
+      ...branch,
+      activa: true,
+      abierta: branch.abierta ?? null,
+      estadoStock:
+        branch.estadoStock !== null && branch.disponible !== null
+          ? normalizeStockStatus(branch.estadoStock, branch.disponible)
+          : null,
+    })),
+  };
+};
+
 /**
  * GET /api/catalog/categories
  */

@@ -159,6 +159,183 @@ export const listBranches = async (fecha: Date = new Date()): Promise<BranchDTO[
 };
 
 // ---------------------------------------------------------------------------
+// HU-15: Sucursal más cercana con existencias (GPS o zona/municipio manual)
+// ---------------------------------------------------------------------------
+
+export interface NearestBranchDTO extends BranchDTO {
+  distanciaKm: number | null;
+  coincideZona: boolean;
+  disponible: number | null;
+  estadoStock: EstadoStock | null;
+}
+
+export interface NearestBranchesQuery {
+  lat?: number;
+  lng?: number;
+  zone?: string;
+  productId?: string;
+}
+
+export interface NearestBranchesResult {
+  criterio: 'ubicacion' | 'zona' | 'alfabetico';
+  zonaBuscada: string | null;
+  productoId: string | null;
+  sucursales: NearestBranchDTO[];
+}
+
+const RADIO_TIERRA_KM = 6371;
+
+/** Calcula la distancia en kilómetros entre dos coordenadas usando la fórmula de Haversine. */
+export const calcularDistanciaKm = (
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number => {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(RADIO_TIERRA_KM * c * 100) / 100;
+};
+
+const puntajeCoincidenciaZona = (
+  sucursal: { municipio: string; direccion: string; nombre: string },
+  zonaNormalizada: string,
+): number => {
+  const municipio = normalizarTexto(sucursal.municipio);
+  const direccion = normalizarTexto(sucursal.direccion);
+  const nombre = normalizarTexto(sucursal.nombre);
+
+  if (municipio === zonaNormalizada) return 4;
+  if (municipio.includes(zonaNormalizada)) return 3;
+  if (direccion.includes(zonaNormalizada)) return 2;
+  if (nombre.includes(zonaNormalizada)) return 1;
+  return 0;
+};
+
+/**
+ * Ordena sucursales activas por disponibilidad del producto (si se envía productId),
+ * coincidencia de zona/municipio (si se envía zone) y distancia GPS (si se envían lat y lng).
+ */
+export const findNearestBranches = async (
+  query: NearestBranchesQuery,
+  fecha: Date = new Date(),
+): Promise<NearestBranchesResult> => {
+  const { lat, lng, zone, productId } = query;
+  const hasCoords = lat !== undefined && lng !== undefined;
+  const zonaLimpia = zone?.trim() || null;
+  const zonaNormalizada = zonaLimpia ? normalizarTexto(zonaLimpia) : null;
+
+  if (productId) {
+    const producto = await Producto.findOne({
+      _id: productId,
+      estado: EstadoProducto.PUBLICADO,
+    })
+      .select('_id')
+      .lean();
+
+    if (!producto) {
+      throw new AppError('El producto solicitado no existe o no está disponible.', 404);
+    }
+  }
+
+  const sucursales = await Sucursal.find({ activa: true })
+    .select('nombre direccion municipio telefono horario latitud longitud')
+    .sort({ nombre: 1 })
+    .lean();
+
+  const stockPorSucursal = new Map<string, { disponible: number; estadoStock: EstadoStock }>();
+  if (productId && sucursales.length > 0) {
+    const existencias = await Existencia.find({
+      productoId: productId,
+      sucursalId: { $in: sucursales.map((s) => s._id) },
+    })
+      .select('sucursalId cantidad reservada umbralMinimo')
+      .lean();
+
+    for (const ex of existencias) {
+      stockPorSucursal.set(
+        String(ex.sucursalId),
+        calcularEstadoStock(ex.cantidad, ex.reservada ?? 0, ex.umbralMinimo),
+      );
+    }
+  }
+
+  const enriquecidas = sucursales.map((s) => {
+    const id = String(s._id);
+    const latSucursal = s.latitud ?? null;
+    const lngSucursal = s.longitud ?? null;
+    const distanciaKm =
+      hasCoords && latSucursal !== null && lngSucursal !== null
+        ? calcularDistanciaKm(lat, lng, latSucursal, lngSucursal)
+        : null;
+    const zoneScore = zonaNormalizada ? puntajeCoincidenciaZona(s, zonaNormalizada) : 0;
+    const stock = productId
+      ? (stockPorSucursal.get(id) ?? { disponible: 0, estadoStock: 'Agotado' as EstadoStock })
+      : null;
+
+    const dto: NearestBranchDTO = {
+      id,
+      nombre: s.nombre,
+      direccion: s.direccion,
+      municipio: s.municipio,
+      telefono: s.telefono,
+      horario: s.horario,
+      latitud: latSucursal,
+      longitud: lngSucursal,
+      abierta: isBranchOpen(s.horario, fecha),
+      distanciaKm,
+      coincideZona: zoneScore > 0,
+      disponible: stock ? stock.disponible : null,
+      estadoStock: stock ? stock.estadoStock : null,
+    };
+
+    return { dto, zoneScore };
+  });
+
+  enriquecidas.sort((a, b) => {
+    if (productId) {
+      const aHasStock = (a.dto.disponible ?? 0) > 0 ? 1 : 0;
+      const bHasStock = (b.dto.disponible ?? 0) > 0 ? 1 : 0;
+      if (aHasStock !== bHasStock) return bHasStock - aHasStock;
+    }
+
+    if (zonaNormalizada && a.zoneScore !== b.zoneScore) {
+      return b.zoneScore - a.zoneScore;
+    }
+
+    if (hasCoords) {
+      const dA = a.dto.distanciaKm ?? Number.POSITIVE_INFINITY;
+      const dB = b.dto.distanciaKm ?? Number.POSITIVE_INFINITY;
+      if (dA !== dB) return dA - dB;
+    }
+
+    const aOpen = a.dto.abierta === true ? 1 : 0;
+    const bOpen = b.dto.abierta === true ? 1 : 0;
+    if (aOpen !== bOpen) return bOpen - aOpen;
+
+    return a.dto.nombre.localeCompare(b.dto.nombre);
+  });
+
+  const criterio: NearestBranchesResult['criterio'] = hasCoords
+    ? 'ubicacion'
+    : zonaNormalizada
+      ? 'zona'
+      : 'alfabetico';
+
+  return {
+    criterio,
+    zonaBuscada: zonaLimpia,
+    productoId: productId ?? null,
+    sucursales: enriquecidas.map((item) => item.dto),
+  };
+};
+
+// ---------------------------------------------------------------------------
 // HU-05: Catálogo por sucursal
 // ---------------------------------------------------------------------------
 

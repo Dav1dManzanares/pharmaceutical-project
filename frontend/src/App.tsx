@@ -68,8 +68,8 @@ export default function App() {
               </Route>
             </Route>
 
-            {/* Panel interno — Propietario */}
-            <Route element={<ProtectedRoute allowedRoles={[Rol.PROPIETARIO]} />}>
+            {/* Panel interno — Propietario y Administrador */}
+            <Route element={<ProtectedRoute allowedRoles={[Rol.PROPIETARIO, Rol.ADMIN_SISTEMA]} />}>
               <Route element={<PanelLayout />}>
                 <Route path="/panel/productos" element={<ProductsManagePage />} />
                 <Route path="/panel/promociones" element={<PromotionsManagePage />} />

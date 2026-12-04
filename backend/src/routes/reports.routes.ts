@@ -10,14 +10,14 @@ const router = Router();
 router.get(
   '/top-products',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   reportsController.getTopProducts,
 );
 
 router.get(
   '/top-products/export',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   reportsController.exportTopProducts,
 );
 

@@ -49,11 +49,11 @@ const toAdminUserDTO = (usuario: IUsuario): AdminUserDTO => {
   let sucursalNombre: string | null = null;
 
   if (populatedSucursal) {
-    if (typeof populatedSucursal === 'object' && '_id' in populatedSucursal) {
+    if (populatedSucursal instanceof Types.ObjectId) {
+      sucursalId = populatedSucursal.toString();
+    } else {
       sucursalId = populatedSucursal._id.toString();
       sucursalNombre = populatedSucursal.nombre ?? null;
-    } else {
-      sucursalId = populatedSucursal.toString();
     }
   }
 

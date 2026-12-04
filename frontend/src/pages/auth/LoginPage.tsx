@@ -26,7 +26,6 @@ export const LoginPage = () => {
   const [needsVerification, setNeedsVerification] = useState(false);
   const [resending, setResending] = useState(false);
   const [resendFeedback, setResendFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [devLink, setDevLink] = useState<string | null>(null);
 
   const fromPath = (location.state as { from?: string } | null)?.from;
 
@@ -39,7 +38,6 @@ export const LoginPage = () => {
     setError(null);
     setNeedsVerification(false);
     setResendFeedback(null);
-    setDevLink(null);
     setSubmitting(true);
 
     try {
@@ -61,13 +59,9 @@ export const LoginPage = () => {
     if (!correo.trim()) return;
     setResending(true);
     setResendFeedback(null);
-    setDevLink(null);
     try {
       const res = await resendVerificationRequest(correo);
       setResendFeedback({ ok: true, text: res.message });
-      if (res.devVerificationLink) {
-        setDevLink(res.devVerificationLink);
-      }
     } catch (err) {
       setResendFeedback({
         ok: false,
@@ -148,16 +142,7 @@ export const LoginPage = () => {
             ) : (
               <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
             )}
-            <div>
-              <div>{resendFeedback.text}</div>
-              {devLink && (
-                <div style={{ marginTop: 8 }}>
-                  <a href={devLink} className="link-accent">
-                    Abrir enlace de confirmación (modo desarrollo)
-                  </a>
-                </div>
-              )}
-            </div>
+            <span>{resendFeedback.text}</span>
           </div>
         )}
 

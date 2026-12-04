@@ -7,12 +7,23 @@ const parseNumber = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const parseOrigins = (value: string | undefined, fallback: string): string[] => {
+  const origins = (value || fallback)
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  return origins.length > 0 ? origins : [fallback];
+};
+
+const frontendOrigins = parseOrigins(process.env.FRONTEND_URL, 'http://localhost:5173');
+
 export const env = {
   port: parseNumber(process.env.PORT, 4000),
   nodeEnv: process.env.NODE_ENV || 'development',
   mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/farmacia_bendicion',
   jwtSecret: process.env.JWT_SECRET || 'dev_secret_cambiar_en_produccion',
-  frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
+  frontendUrl: frontendOrigins[0],
+  frontendOrigins,
   smtp: {
     host: process.env.SMTP_HOST || '',
     port: parseNumber(process.env.SMTP_PORT, 587),

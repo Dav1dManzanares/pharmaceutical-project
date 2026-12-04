@@ -5,11 +5,19 @@ interface AdminModalProps {
   open: boolean;
   title: string;
   subtitle?: string;
+  maxWidth?: number;
   onClose: () => void;
   children: ReactNode;
 }
 
-export const AdminModal = ({ open, title, subtitle, onClose, children }: AdminModalProps) => {
+export const AdminModal = ({
+  open,
+  title,
+  subtitle,
+  maxWidth = 680,
+  onClose,
+  children,
+}: AdminModalProps) => {
   const titleId = useId();
 
   useEffect(() => {
@@ -59,7 +67,7 @@ export const AdminModal = ({ open, title, subtitle, onClose, children }: AdminMo
         aria-labelledby={titleId}
         style={{
           width: '100%',
-          maxWidth: 680,
+          maxWidth,
           maxHeight: '90vh',
           overflowY: 'auto',
           background: 'var(--card)',

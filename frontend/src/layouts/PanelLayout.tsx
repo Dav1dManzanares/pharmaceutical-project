@@ -39,6 +39,9 @@ const getRoleNavItems = (rol: Rol): NavItem[] => {
       return [
         { to: '/panel/usuarios', label: 'Usuarios y roles', icon: Users },
         { to: '/panel/sucursales', label: 'Sucursales', icon: Building2 },
+        { to: '/panel/productos', label: 'Productos', icon: Package },
+        { to: '/panel/promociones', label: 'Promociones', icon: Percent },
+        { to: '/panel/reportes', label: 'Reportes Top 10', icon: BarChart3 },
       ];
     default:
       return [];

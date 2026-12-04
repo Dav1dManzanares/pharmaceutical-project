@@ -12,27 +12,27 @@ const router = Router();
 router.get(
   '/products',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   inventoryController.getProducts,
 );
 router.post(
   '/products',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   uploadProductImages,
   inventoryController.createProduct,
 );
 router.put(
   '/products/:id',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   uploadProductImages,
   inventoryController.updateProduct,
 );
 router.patch(
   '/products/:id/status',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   inventoryController.updateProductStatus,
 );
 
@@ -68,25 +68,25 @@ router.get(
 router.get(
   '/promotions',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   inventoryController.getPromotions,
 );
 router.post(
   '/promotions',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   inventoryController.createPromotion,
 );
 router.put(
   '/promotions/:id',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   inventoryController.updatePromotion,
 );
 router.patch(
   '/promotions/:id/deactivate',
   requireAuth,
-  requireRole(Rol.PROPIETARIO),
+  requireRole(Rol.PROPIETARIO, Rol.ADMIN_SISTEMA),
   inventoryController.deactivatePromotion,
 );
 

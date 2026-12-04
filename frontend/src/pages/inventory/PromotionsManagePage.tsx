@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Search,
   Tag,
-  X,
 } from 'lucide-react';
 import { getApiErrorMessage } from '../../api/http';
 import {
@@ -22,6 +21,7 @@ import {
   type PromotionValidityStatus,
   updateInventoryPromotion,
 } from '../../api/inventory.api';
+import { AdminModal } from '../admin/AdminModal';
 
 interface PromotionFormState {
   productoId: string;
@@ -68,6 +68,7 @@ export const PromotionsManagePage = () => {
   const [submitting, setSubmitting] = useState(false);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -146,6 +147,7 @@ export const PromotionsManagePage = () => {
     setEditingId(null);
     setForm(buildEmptyForm(products));
     setShowForm(true);
+    setFormError(null);
     setError(null);
     setSuccess(null);
   };
@@ -159,46 +161,48 @@ export const PromotionsManagePage = () => {
       fechaFin: toLocalDateInputValue(new Date(promo.fechaFin)),
     });
     setShowForm(true);
+    setFormError(null);
     setError(null);
     setSuccess(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleCloseForm = () => {
+  const handleCloseForm = useCallback(() => {
     setShowForm(false);
     setEditingId(null);
-  };
+    setFormError(null);
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     setError(null);
     setSuccess(null);
 
     if (!form.productoId) {
-      setError('Selecciona un producto para la promoción.');
+      setFormError('Selecciona un producto para la promoción.');
       return;
     }
 
     const parsedPrice = Number(form.precioPromocional);
     if (Number.isNaN(parsedPrice) || parsedPrice <= 0) {
-      setError('Ingresa un precio promocional válido mayor a 0.');
+      setFormError('Ingresa un precio promocional válido mayor a 0.');
       return;
     }
 
     if (selectedProduct && parsedPrice >= selectedProduct.precio) {
-      setError(
+      setFormError(
         `El precio promocional debe ser menor al precio regular ($${selectedProduct.precio.toFixed(2)}).`,
       );
       return;
     }
 
     if (!form.fechaInicio || !form.fechaFin) {
-      setError('Selecciona las fechas de inicio y fin.');
+      setFormError('Selecciona las fechas de inicio y fin.');
       return;
     }
 
     if (form.fechaInicio > form.fechaFin) {
-      setError('La fecha de inicio debe ser menor o igual a la fecha de fin.');
+      setFormError('La fecha de inicio debe ser menor o igual a la fecha de fin.');
       return;
     }
 
@@ -220,7 +224,7 @@ export const PromotionsManagePage = () => {
       setEditingId(null);
       await loadData();
     } catch (err) {
-      setError(getApiErrorMessage(err, 'No se pudo guardar la promoción.'));
+      setFormError(getApiErrorMessage(err, 'No se pudo guardar la promoción.'));
     } finally {
       setSubmitting(false);
     }
@@ -319,34 +323,21 @@ export const PromotionsManagePage = () => {
         </div>
       )}
 
-      {/* Formulario crear / editar promoción */}
-      {showForm && (
-        <section className="card" style={{ marginBottom: 24 }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-              marginBottom: 16,
-            }}
-          >
-            <div>
-              <h2 style={{ fontSize: 20 }}>
-                {editingId ? 'Editar promoción' : 'Crear nueva promoción'}
-              </h2>
-              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--muted)' }}>
-                El precio promocional debe ser menor al precio regular y no puede solaparse con otra
-                promoción activa del mismo producto.
-              </p>
-            </div>
-            <button type="button" className="btn btn-soft" onClick={handleCloseForm}>
-              <X size={15} />
-              <span>Cerrar</span>
-            </button>
+      {/* Modal crear / editar promoción */}
+      <AdminModal
+        open={showForm}
+        title={editingId ? 'Editar promoción' : 'Crear nueva promoción'}
+        subtitle="El precio promocional debe ser menor al precio regular y no puede solaparse con otra promoción activa del mismo producto."
+        onClose={handleCloseForm}
+      >
+        {formError && (
+          <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{formError}</span>
           </div>
+        )}
 
-          <form onSubmit={handleSubmit} className="form-grid">
+        <form onSubmit={handleSubmit} className="form-grid">
             <div
               style={{
                 display: 'grid',
@@ -465,8 +456,7 @@ export const PromotionsManagePage = () => {
               </button>
             </div>
           </form>
-        </section>
-      )}
+      </AdminModal>
 
       {/* Filtros y tabla de promociones */}
       <section className="card">

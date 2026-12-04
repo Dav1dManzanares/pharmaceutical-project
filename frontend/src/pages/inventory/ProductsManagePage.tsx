@@ -12,7 +12,6 @@ import {
   Search,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import { getApiErrorMessage } from '../../api/http';
 import {
@@ -26,6 +25,7 @@ import {
   updateInventoryProductStatus,
 } from '../../api/inventory.api';
 import { CondicionVenta, EstadoProducto } from '../../types';
+import { AdminModal } from '../admin/AdminModal';
 
 interface BranchStockFormRow {
   sucursalId: string;
@@ -135,6 +135,7 @@ export const ProductsManagePage = () => {
     imagenReverso: { file: null, previewUrl: '' },
   });
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -216,6 +217,7 @@ export const ProductsManagePage = () => {
     setEditingProductId(null);
     setForm(buildEmptyForm(categories, branches));
     setShowForm(true);
+    setFormError(null);
     setError(null);
     setSuccess(null);
   };
@@ -225,16 +227,17 @@ export const ProductsManagePage = () => {
     setEditingProductId(product.id);
     setForm(buildEditForm(product, branches));
     setShowForm(true);
+    setFormError(null);
     setError(null);
     setSuccess(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleCloseForm = () => {
+  const handleCloseForm = useCallback(() => {
     clearPendingImages();
     setShowForm(false);
     setEditingProductId(null);
-  };
+    setFormError(null);
+  }, [clearPendingImages]);
 
   const handleStockRowChange = (
     sucursalId: string,
@@ -251,17 +254,18 @@ export const ProductsManagePage = () => {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     setError(null);
     setSuccess(null);
 
     const parsedPrice = Number(form.precio);
     if (Number.isNaN(parsedPrice) || parsedPrice <= 0) {
-      setError('Ingresa un precio válido mayor a 0.');
+      setFormError('Ingresa un precio válido mayor a 0.');
       return;
     }
 
     if (!form.categoriaId) {
-      setError('Selecciona una categoría para el producto.');
+      setFormError('Selecciona una categoría para el producto.');
       return;
     }
 
@@ -271,17 +275,17 @@ export const ProductsManagePage = () => {
       const umbralMinimo = Number(row.umbralMinimo);
 
       if (!Number.isInteger(cantidad) || cantidad < 0) {
-        setError(`La existencia en ${row.sucursalNombre} debe ser un entero mayor o igual a 0.`);
+        setFormError(`La existencia en ${row.sucursalNombre} debe ser un entero mayor o igual a 0.`);
         return;
       }
       if (cantidad < row.reservada) {
-        setError(
+        setFormError(
           `La existencia en ${row.sucursalNombre} no puede ser menor a la cantidad reservada (${row.reservada}).`,
         );
         return;
       }
       if (!Number.isInteger(umbralMinimo) || umbralMinimo < 0) {
-        setError(
+        setFormError(
           `El umbral mínimo en ${row.sucursalNombre} debe ser un entero mayor o igual a 0.`,
         );
         return;
@@ -323,7 +327,7 @@ export const ProductsManagePage = () => {
       setEditingProductId(null);
       await loadData();
     } catch (err) {
-      setError(getApiErrorMessage(err, 'No se pudo guardar el producto.'));
+      setFormError(getApiErrorMessage(err, 'No se pudo guardar el producto.'));
     } finally {
       setSubmitting(false);
     }
@@ -338,16 +342,16 @@ export const ProductsManagePage = () => {
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      setError('Selecciona un archivo de imagen válido (JPG, PNG, WEBP o GIF).');
+      setFormError('Selecciona un archivo de imagen válido (JPG, PNG, WEBP o GIF).');
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      setError('La imagen excede el tamaño máximo permitido de 5 MB.');
+      setFormError('La imagen excede el tamaño máximo permitido de 5 MB.');
       return;
     }
 
-    setError(null);
+    setFormError(null);
     const previewUrl = URL.createObjectURL(file);
     setPendingImages((prev) => {
       if (prev[slot].previewUrl) URL.revokeObjectURL(prev[slot].previewUrl);
@@ -463,33 +467,22 @@ export const ProductsManagePage = () => {
         </div>
       )}
 
-      {/* Formulario crear / editar producto */}
-      {showForm && (
-        <section className="card" style={{ marginBottom: 24 }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-              marginBottom: 18,
-            }}
-          >
-            <div>
-              <h2 style={{ fontSize: 20 }}>
-                {editingProductId ? 'Editar producto' : 'Registrar nuevo producto'}
-              </h2>
-              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--muted)' }}>
-                No se permiten duplicados con el mismo nombre y presentación/gramaje.
-              </p>
-            </div>
-            <button type="button" className="btn btn-soft" onClick={handleCloseForm}>
-              <X size={15} />
-              <span>Cerrar</span>
-            </button>
+      {/* Modal crear / editar producto */}
+      <AdminModal
+        open={showForm}
+        title={editingProductId ? 'Editar producto' : 'Registrar nuevo producto'}
+        subtitle="No se permiten duplicados con el mismo nombre y presentación/gramaje."
+        maxWidth={820}
+        onClose={handleCloseForm}
+      >
+        {formError && (
+          <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{formError}</span>
           </div>
+        )}
 
-          <form onSubmit={handleSubmit} className="form-grid">
+        <form onSubmit={handleSubmit} className="form-grid">
             <div
               style={{
                 display: 'grid',
@@ -937,8 +930,7 @@ export const ProductsManagePage = () => {
               </button>
             </div>
           </form>
-        </section>
-      )}
+      </AdminModal>
 
       {/* Filtros y tabla de productos */}
       <section className="card">

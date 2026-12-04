@@ -81,7 +81,7 @@ export interface BranchDTO {
   longitud: number | null;
   activa: boolean;
   abierta?: boolean | null;
-  distanciaKm?: number;
+  distanciaKm?: number | null;
 }
 
 export interface CategoryDTO {

@@ -13,7 +13,6 @@ export const VerifyEmailPage = () => {
   const [correo, setCorreo] = useState('');
   const [resending, setResending] = useState(false);
   const [resendInfo, setResendInfo] = useState<string | null>(null);
-  const [devLink, setDevLink] = useState<string | null>(null);
 
   useEffect(() => {
     if (!token) {
@@ -46,14 +45,10 @@ export const VerifyEmailPage = () => {
     e.preventDefault();
     setResending(true);
     setResendInfo(null);
-    setDevLink(null);
 
     try {
       const res = await resendVerificationRequest(correo);
       setResendInfo(res.message);
-      if (res.devVerificationLink) {
-        setDevLink(res.devVerificationLink);
-      }
     } catch (err) {
       setResendInfo(getApiErrorMessage(err, 'No se pudo reenviar el enlace.'));
     } finally {
@@ -117,16 +112,7 @@ export const VerifyEmailPage = () => {
 
             {resendInfo && (
               <div className="alert alert-success" style={{ marginTop: 4 }}>
-                <div>
-                  <div>{resendInfo}</div>
-                  {devLink && (
-                    <div style={{ marginTop: 6 }}>
-                      <a href={devLink} className="link-accent">
-                        Abrir nuevo enlace (modo desarrollo)
-                      </a>
-                    </div>
-                  )}
-                </div>
+                <span>{resendInfo}</span>
               </div>
             )}
           </form>

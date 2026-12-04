@@ -16,7 +16,6 @@ export const RegisterPage = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [devLink, setDevLink] = useState<string | null>(null);
 
   if (!loading && user) {
     return <Navigate to={getHomeRouteByRole(user.rol)} replace />;
@@ -26,7 +25,6 @@ export const RegisterPage = () => {
     e.preventDefault();
     setError(null);
     setSuccessMessage(null);
-    setDevLink(null);
 
     if (contrasena.length < 8 || !/[A-Za-z]/.test(contrasena) || !/\d/.test(contrasena)) {
       setError('La contraseña debe tener al menos 8 caracteres, una letra y un número.');
@@ -42,9 +40,6 @@ export const RegisterPage = () => {
     try {
       const response = await register({ nombre, correo, telefono, contrasena });
       setSuccessMessage(response.message);
-      if (response.devVerificationLink) {
-        setDevLink(response.devVerificationLink);
-      }
       setNombre('');
       setCorreo('');
       setTelefono('');
@@ -99,16 +94,7 @@ export const RegisterPage = () => {
         {successMessage && (
           <div className="alert alert-success" role="status">
             <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
-            <div>
-              <div>{successMessage}</div>
-              {devLink && (
-                <div style={{ marginTop: 8 }}>
-                  <a href={devLink} className="link-accent">
-                    Abrir enlace de confirmación (modo desarrollo)
-                  </a>
-                </div>
-              )}
-            </div>
+            <span>{successMessage}</span>
           </div>
         )}
 
